@@ -1,0 +1,622 @@
+/**
+ * Food Analysis Service — Production Vision AI Pipeline
+ * ---------------------------------------------------------------------------
+ * Sends the EXACT image the user captured to the secure backend, which runs a
+ * real vision model (Gemini) and resolves nutrition against the verified
+ * FOOD_DATABASE. No mock data, no demo mode, no fallback foods.
+ *
+ * Pipeline:
+ *   Expo Camera (takePictureAsync { base64: true })
+ *     → this service (base64 data URL as-is; URI is NEVER sent)
+ *     → POST /api/analyze-food
+ *   Secure backend
+ *     → Gemini vision identifies foods + portions from the real pixels
+ *     → nutrition looked up in FOOD_DATABASE (AI never invents values)
+ *     → structured response
+ *   Camera screen
+ *     → user reviews / edits portion → Add to Diary
+ * ---------------------------------------------------------------------------
+ */
+
+import {
+  FoodAnalysisResult,
+  FoodItem,
+  FoodRecognitionResult,
+  RecognizedFoodItem,
+} from '../models';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+import {
+  FOOD_DATABASE,
+  searchFoods,
+  type FoodDBEntry,
+} from '../data/foods';
+import {
+  normalizeFoodName,
+  findBestDatabaseMatch,
+  calculateIngredientNutrition,
+  getReferenceGrams,
+  type NutritionInfo,
+  type IngredientNutrition,
+  type NutritionSource,
+} from './foodNameMatching';
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+// Backend API endpoint: the secure backend proxy that holds the private key.
+// Override with EXPO_PUBLIC_BACKEND_ENDPOINT in .env if needed.
+const DEFAULT_BACKEND_PORT = process.env.EXPO_PUBLIC_BACKEND_PORT || '3001';
+
+function withoutTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+function getExpoDevServerHost(): string | null {
+  const constants = Constants as unknown as {
+    expoConfig?: { hostUri?: string };
+    manifest?: { debuggerHost?: string; hostUri?: string };
+    manifest2?: { extra?: { expoClient?: { hostUri?: string } } };
+  };
+
+  const hostUri =
+    constants.expoConfig?.hostUri ||
+    constants.manifest?.hostUri ||
+    constants.manifest?.debuggerHost ||
+    constants.manifest2?.extra?.expoClient?.hostUri;
+
+  if (!hostUri) return null;
+  return hostUri.split(':')[0] || null;
+}
+
+export function resolveBackendApiEndpoint(): string {
+  const configured = process.env.EXPO_PUBLIC_BACKEND_ENDPOINT?.trim();
+  if (configured) return withoutTrailingSlash(configured);
+
+  const expoHost = getExpoDevServerHost();
+  if (expoHost && expoHost !== 'localhost' && expoHost !== '127.0.0.1') {
+    return `http://${expoHost}:${DEFAULT_BACKEND_PORT}`;
+  }
+
+  if (Platform.OS === 'android') {
+    return `http://10.0.2.2:${DEFAULT_BACKEND_PORT}`;
+  }
+
+  return `http://localhost:${DEFAULT_BACKEND_PORT}`;
+}
+
+const BACKEND_API_ENDPOINT = resolveBackendApiEndpoint();
+
+// Timeout for AI analysis (ms). The server retries across vision models and
+// each provider call can legitimately take 25-60s under load, so the client
+// allows up to 5 minutes before giving up (server budget is 4 min).
+const AI_TIMEOUT = 300000;
+const ANALYSIS_FAILED_MESSAGE = "Couldn't analyze this image. Please try again.";
+
+// ---------------------------------------------------------------------------
+// Types for AI Response Schema Validation
+// ---------------------------------------------------------------------------
+
+interface VisionAIResponse {
+  success?: boolean;
+  food_detected: boolean;
+  confidence?: number;
+  items?: Array<{
+    name: string;
+    foodName?: string;
+    quantity?: number;
+    estimated_grams?: number;
+    estimatedGrams?: number;
+    confidence?: number;
+    dbMatch?: boolean;
+    serving?: string;
+    servingSize?: string;
+    estimatedServing?: string;
+    // Enhanced nutrition fields from backend
+    calories?: number;
+    protein?: number;
+    carbs?: number;
+    fat?: number;
+    nutritionSource?: NutritionSource;
+    nutritionConfidence?: number;
+    nutritionDetails?: string;
+    ingredients?: IngredientNutrition[];
+    nutritionLookupFailed?: boolean;
+  }>;
+  message?: string;
+  image_type?: 'food' | 'non_food' | 'unclear';
+  nutrition_available?: boolean;
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Image payload handling
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalizes the captured image into a base64 data URL.
+ *
+ * CRITICAL: we only ever send the camera's own base64 payload. If a base64
+ * payload is missing (camera permission quirks, picker edge cases, etc.) we
+ * THROW instead of silently uploading a file:// URI — the backend cannot
+ * open device URIs, and sending one would make the request analyze the
+ * wrong thing or nothing at all.
+ */
+export function assertImageBase64(imageData: string | null | undefined): string {
+  if (!imageData || imageData.trim().length === 0) {
+    throw new Error('Could not read the image for analysis. Please retake the photo.');
+  }
+
+  const isDataUrl = /^data:image\/[a-zA-Z+]+;base64,/.test(imageData);
+  if (isDataUrl) return imageData;
+
+  // Raw base64 (no prefix) is acceptable — the backend handles it.
+  const stripped = imageData.replace(/^data:[^;]+;base64,/, '');
+  if (stripped.length > 100 && /^[A-Za-z0-9+/=\r\n]+$/.test(stripped.slice(0, 200))) {
+    return imageData;
+  }
+
+  throw new Error(
+    'The captured photo could not be encoded for upload. Please retake the photo.'
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Schema Validation for Backend Response
+// ---------------------------------------------------------------------------
+
+/**
+ * Validates the backend's vision AI response against a strict schema.
+ * This validation happens on the BACKEND too, but we re-validate
+ * client-side for defense in depth.
+ */
+function validateBackendResponse(data: unknown): VisionAIResponse {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Analysis service returned an unreadable response.');
+  }
+
+  const obj = data as Record<string, unknown>;
+
+  if (!obj.success) {
+    throw new Error(
+      typeof obj.error === 'string' && obj.error
+        ? obj.error
+        : "Couldn't analyze this image. Please try again."
+    );
+  }
+
+  if (typeof obj.food_detected !== 'boolean') {
+    throw new Error('Analysis service returned an unexpected response.');
+  }
+
+  if (obj.confidence !== undefined && typeof obj.confidence !== 'number') {
+    obj.confidence = 0;
+  }
+
+  if (obj.items !== undefined && !Array.isArray(obj.items)) {
+    throw new Error('Analysis service returned an unexpected response.');
+  }
+
+  return obj as unknown as VisionAIResponse;
+}
+
+// ---------------------------------------------------------------------------
+// Vision AI Client
+// ---------------------------------------------------------------------------
+
+/**
+ * Calls the backend endpoint which forwards the actual image to the vision AI.
+ * The private API key never leaves the server.
+ */
+async function callBackendVisionAI(imageData: string): Promise<VisionAIResponse> {
+  // Guard: never upload a device URI in place of real image data.
+  const payload = assertImageBase64(imageData);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT);
+
+  let response: Response;
+  try {
+    response = await fetch(`${BACKEND_API_ENDPOINT}/api/analyze-food`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ image: payload }),
+      signal: controller.signal,
+    });
+  } catch (err: unknown) {
+    clearTimeout(timer);
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Analysis timed out. The image may be too complex or the server is under heavy load. Please try again.');
+    }
+    // Network or other error - preserve the original message for debugging
+    throw err;
+  }
+  clearTimeout(timer);
+
+  const rawText = await response.text();
+  if (!response.ok) {
+    console.error('Analysis server error:', response.status, rawText.slice(0, 200));
+    throw new Error(ANALYSIS_FAILED_MESSAGE);
+  }
+
+  let data: unknown;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error('Analysis service returned an unreadable response.');
+  }
+
+  // Validate the response using the same schema the backend enforces
+  return validateBackendResponse(data);
+}
+
+// ---------------------------------------------------------------------------
+// Database matching helpers (shared logic, no AI involvement)
+// ---------------------------------------------------------------------------
+
+/** Extract the reference gram weight from a serving string like "1 plate (250g)" */
+function referenceGramsFor(serving: string): number {
+  const m = serving.match(/(\d+(?:\.\d+)?)\s*(?:g|gram|grams|ml)\b/i);
+  return m ? parseFloat(m[1]) : 100;
+}
+
+/**
+ * Deterministic match of an AI-identified food name against FOOD_DATABASE.
+ * Uses the same scoring rules as the backend so both sides always agree on
+ * which entry a given name resolves to.
+ */
+export function matchFoodName(name: string): FoodDBEntry | null {
+  const n = name.toLowerCase().trim();
+  if (!n) return null;
+
+  let best: FoodDBEntry | null = null;
+  let bestScore = 0;
+
+  for (const food of FOOD_DATABASE) {
+    let score = 0;
+    const foodNameLower = food.name.toLowerCase();
+
+    if (foodNameLower === n) {
+      score = 100;
+    } else if (foodNameLower.includes(n) || n.includes(foodNameLower)) {
+      score = 70;
+    } else {
+      const nameTokens = new Set(n.split(/[^a-z0-9]+/).filter(Boolean));
+      for (const kw of food.keywords) {
+        const kwLower = kw.toLowerCase();
+        if (kwLower === n) {
+          score = Math.max(score, 80);
+        } else if (kwLower.includes(n) || n.includes(kwLower)) {
+          score = Math.max(score, 60);
+        } else {
+          const kwTokens = kwLower.split(/[^a-z0-9]+/).filter(Boolean);
+          if (kwTokens.length > 0 && kwTokens.every((t) => nameTokens.has(t))) {
+            score = Math.max(score, 50);
+          }
+        }
+      }
+    }
+
+    if (score > bestScore) {
+      best = food;
+      bestScore = score;
+    }
+  }
+
+  return best;
+}
+
+/** Use the existing deterministic search as a secondary net. */
+function searchFoodName(name: string): FoodDBEntry | null {
+  const results = searchFoods(name);
+  if (results.length === 0) return null;
+  const n = name.toLowerCase().trim();
+  return (
+    results.find((f) => f.name.toLowerCase() === n) ??
+    results.find((f) => f.keywords.some((k) => k.toLowerCase() === n)) ??
+    results[0]
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Portion math (pure functions, reused by the portion editor)
+// ---------------------------------------------------------------------------
+
+export interface EditableFoodItem extends FoodItem {
+  id: string;
+  foodName: string;
+  servingSize: string;
+  /** Grams currently displayed / editable by the user */
+  estimatedGrams: number;
+  /** Nutrition per 100 g — lets us rescale instantly without re-analysis */
+  per100g: { calories: number; protein: number; carbs: number; fat: number };
+  /** True when nutrition came from FOOD_DATABASE; false = unknown, not editable */
+  dbMatch: boolean;
+  /** Optional raw AI estimate for context */
+  aiEstimatedGrams?: number;
+  quantity?: number;
+  /** Source of nutrition data */
+  nutritionSource?: NutritionSource;
+  /** Confidence in nutrition values (0-1) */
+  nutritionConfidence?: number;
+  /** Human-readable details about nutrition source */
+  nutritionDetails?: string;
+  /** Ingredient-level breakdown when available */
+  ingredients?: IngredientNutrition[];
+  /** True when nutrition lookup failed completely */
+  nutritionLookupFailed?: boolean;
+}
+
+/**
+ * Recomputes macros for a food item at a new gram weight, proportionally
+ * scaling from the per-100g values. NO AI re-analysis needed.
+ * Works for verified, ingredient-based, and estimated nutrition.
+ * Returns zeros only for truly unavailable nutrition.
+ */
+export function recalculateForGrams(
+  item: Pick<EditableFoodItem, 'per100g' | 'nutritionSource'>,
+  grams: number
+): { calories: number; protein: number; carbs: number; fat: number } {
+  const g = Math.max(1, Math.round(grams));
+  const f = item.per100g;
+  
+  // Only calculate if we have some nutrition data (not unavailable)
+  if (item.nutritionSource === 'unavailable' || 
+      (f.calories === 0 && f.protein === 0 && f.carbs === 0 && f.fat === 0)) {
+    return { calories: 0, protein: 0, carbs: 0, fat: 0 };
+  }
+  
+  return {
+    calories: Math.round((f.calories * g) / 100),
+    protein: Math.round(((f.protein * g) / 100) * 10) / 10,
+    carbs: Math.round(((f.carbs * g) / 100) * 10) / 10,
+    fat: Math.round(((f.fat * g) / 100) * 10) / 10,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Main Analysis Function
+// ---------------------------------------------------------------------------
+
+/**
+ * Analyze a food photo using the vision AI pipeline.
+ *
+ * CRITICAL: the actual user image (base64) is sent to the vision AI model via
+ * the secure backend. Private API keys NEVER leave the server. A file:// URI
+ * is never uploaded — if base64 is unavailable this throws and the UI shows
+ * a controlled error.
+ */
+export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult> {
+  // Stage 0: validate that we have real image bytes
+  const payload = assertImageBase64(imageData);
+
+  // Stage 1: Vision AI via secure backend — food detection & identification
+  const backend = await callBackendVisionAI(payload);
+
+  // Stage 2: Non-food / unclear — NO fallback food, NO guessing
+  if (!backend.food_detected || !backend.items || backend.items.length === 0) {
+    const isUnclear = backend.image_type === 'unclear';
+    return {
+      foods: [],
+      total: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+      imageData,
+      source: 'vision-ai',
+      recognitionResult: {
+        foodDetected: false,
+        confidence: backend.confidence ?? 0,
+        items: [],
+        message: isUnclear
+          ? 'Image is unclear. Please retake with better lighting.'
+          : backend.message || 'No food detected. Please take a clear photo of your food.',
+      },
+    };
+  }
+
+  // Stage 3: Resolve each recognized item using the backend's nutrition resolution.
+// The backend now returns nutritionSource, ingredients, and detailed nutrition info.
+// We use the backend's calculated nutrition directly but also support local fallback.
+  const foods: EditableFoodItem[] = [];
+  const total = { calories: 0, protein: 0, carbs: 0, fat: 0 };
+
+  for (const item of backend.items) {
+    const name = (item.foodName ?? item.name ?? '').trim();
+    if (!name) continue;
+
+    const grams = Number(item.estimated_grams ?? item.estimatedGrams ?? 0);
+    if (!Number.isFinite(grams) || grams <= 0) continue;
+
+    const quantity = Number(item.quantity ?? 1);
+    const confidence = Number.isFinite(Number(item.confidence)) ? Number(item.confidence) : 0.5;
+
+    // Check if backend provided nutrition info (new enhanced response)
+    const backendNutritionSource = (item as any).nutritionSource as NutritionSource | undefined;
+    const backendNutritionConfidence = (item as any).nutritionConfidence as number | undefined;
+    const backendNutritionDetails = (item as any).nutritionDetails as string | undefined;
+    const backendIngredients = (item as any).ingredients as IngredientNutrition[] | undefined;
+    const backendDbMatch = (item as any).dbMatch as boolean | undefined;
+    const backendNutritionLookupFailed = (item as any).nutritionLookupFailed as boolean | undefined;
+
+    // Use backend nutrition if available (it already did the matching)
+    if (typeof item.calories === 'number' && typeof item.protein === 'number' &&
+        typeof item.carbs === 'number' && typeof item.fat === 'number') {
+      
+      // Backend provided nutrition values - use them
+      const calories = Math.round(item.calories);
+      const protein = Math.round(item.protein * 10) / 10;
+      const carbs = Math.round(item.carbs * 10) / 10;
+      const fat = Math.round(item.fat * 10) / 10;
+
+      // Calculate per100g for portion editing
+      let per100g = { calories: 0, protein: 0, carbs: 0, fat: 0 };
+      if (grams > 0) {
+        per100g = {
+          calories: Math.round((calories * 100) / grams),
+          protein: Math.round(((protein * 100) / grams) * 10) / 10,
+          carbs: Math.round(((carbs * 100) / grams) * 10) / 10,
+          fat: Math.round(((fat * 100) / grams) * 10) / 10,
+        };
+      }
+
+      const dbMatch = backendDbMatch ?? (backendNutritionSource === 'verified');
+      const nutritionSource = backendNutritionSource ?? (dbMatch ? 'verified' : 'unavailable');
+      const nutritionConfidence = backendNutritionConfidence ?? (dbMatch ? 1.0 : 0);
+      const nutritionDetails = backendNutritionDetails ?? '';
+
+      foods.push({
+        id: `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        foodName: item.foodName ?? name,
+        name: item.foodName ?? name,
+        servingSize: `${Math.round(grams)}g`,
+        estimatedServing: `${Math.round(grams)}g`,
+        calories,
+        protein,
+        carbs,
+        fat,
+        confidence,
+        estimatedGrams: Math.round(grams),
+        per100g,
+        dbMatch,
+        aiEstimatedGrams: Math.round(grams),
+        quantity: Number.isFinite(quantity) ? quantity : 1,
+        // New fields for nutrition source tracking
+        nutritionSource,
+        nutritionConfidence,
+        nutritionDetails,
+        ingredients: backendIngredients,
+        nutritionLookupFailed: backendNutritionLookupFailed ?? (nutritionSource === 'unavailable'),
+      });
+
+      if (nutritionSource !== 'unavailable') {
+        total.calories += calories;
+        total.protein += protein;
+        total.carbs += carbs;
+        total.fat += fat;
+      }
+    } else {
+      // Fallback: backend didn't provide nutrition (old response format)
+      // Use local matching as before
+      const dbEntry = matchFoodName(name) ?? searchFoodName(name);
+
+      if (dbEntry) {
+        const refGrams = referenceGramsFor(dbEntry.serving);
+        const per100g = {
+          calories: (dbEntry.calories / refGrams) * 100,
+          protein: (dbEntry.protein / refGrams) * 100,
+          carbs: (dbEntry.carbs / refGrams) * 100,
+          fat: (dbEntry.fat / refGrams) * 100,
+        };
+        const macros = recalculateForGrams(
+          { per100g, nutritionSource: 'verified' },
+          grams
+        );
+
+        foods.push({
+          id: `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          foodName: dbEntry.name,
+          name: dbEntry.name,
+          servingSize: `${Math.round(grams)}g`,
+          estimatedServing: `${Math.round(grams)}g`,
+          calories: macros.calories,
+          protein: macros.protein,
+          carbs: macros.carbs,
+          fat: macros.fat,
+          confidence,
+          estimatedGrams: Math.round(grams),
+          per100g,
+          dbMatch: true,
+          aiEstimatedGrams: Math.round(grams),
+          quantity: Number.isFinite(quantity) ? quantity : 1,
+          nutritionSource: 'verified',
+          nutritionConfidence: 1.0,
+          nutritionDetails: `From database: ${dbEntry.name}`,
+        });
+
+        total.calories += macros.calories;
+        total.protein += macros.protein;
+        total.carbs += macros.carbs;
+        total.fat += macros.fat;
+      } else {
+        // Recognized food, but not in our database.
+        // We DON'T invent nutrition — flag it so the UI can offer a manual search.
+        foods.push({
+          id: `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          foodName: name,
+          name,
+          servingSize: `${Math.round(grams)}g`,
+          estimatedServing: `${Math.round(grams)}g`,
+          calories: 0,
+          protein: 0,
+          carbs: 0,
+          fat: 0,
+          confidence,
+          estimatedGrams: Math.round(grams),
+          per100g: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+          dbMatch: false,
+          aiEstimatedGrams: Math.round(grams),
+          quantity: Number.isFinite(quantity) ? quantity : 1,
+          nutritionSource: 'unavailable',
+          nutritionConfidence: 0,
+          nutritionDetails: `No nutrition data available for "${name}". Please search manually or enter nutrition.`,
+          nutritionLookupFailed: true,
+        });
+      }
+    }
+  }
+
+  if (foods.length === 0) {
+    throw new Error(ANALYSIS_FAILED_MESSAGE);
+  }
+
+  // Stage 4: Return complete result with recognition metadata
+  return {
+    foods,
+    total: {
+      calories: total.calories,
+      protein: Math.round(total.protein * 10) / 10,
+      carbs: Math.round(total.carbs * 10) / 10,
+      fat: Math.round(total.fat * 10) / 10,
+    },
+    imageData,
+    source: 'vision-ai',
+    recognitionResult: {
+      foodDetected: true,
+      confidence: backend.confidence ?? 0,
+      items: backend.items.map((i) => ({
+        name: i.foodName ?? i.name,
+        quantity: Number(i.quantity ?? 1),
+        estimatedGrams: Number(i.estimated_grams ?? i.estimatedGrams ?? 0),
+        confidence: Number(i.confidence ?? 0.5),
+      })) as RecognizedFoodItem[],
+      message: backend.message,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Legacy Compatibility Exports
+// ---------------------------------------------------------------------------
+
+/**
+ * Exported for backward compatibility.
+ * Note: the legacy name "mockFoodAnalysisService" now points at the REAL
+ * vision-AI-backed pipeline; the name is kept only so existing imports
+ * (AppContext, camera screen) keep working.
+ */
+export const foodAnalysisService = {
+  analyzeFood,
+};
+
+export const mockFoodAnalysisService = foodAnalysisService;
+
+export { FOOD_DATABASE, searchFoods };
+export { NutritionSource } from './foodNameMatching';
+
+// Export the backend endpoint config for diagnostics and tests.
+export { BACKEND_API_ENDPOINT, AI_TIMEOUT };
+
+// ---------------------------------------------------------------------------
+// End of Food Analysis Service
+// ---------------------------------------------------------------------------
