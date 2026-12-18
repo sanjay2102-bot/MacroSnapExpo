@@ -11,8 +11,9 @@ Every check below was actually executed in this environment (Windows, Git Bash, 
 | Expo Doctor | `npx expo-doctor` | **20/20 checks passed** |
 | Dependency versions | `npx expo install --check` | Pass ("Dependencies are up to date") |
 | Web bundle export | `npx expo export --platform web` | Pass, exit 0 (routes bundle: dashboard, add-food, diary, progress, profile, auth, onboarding) |
-| Logic unit tests | `cd server && npx tsx test-logic.ts` | **47/47 passed** |
+| Logic unit tests | `cd server && npx tsx test-logic.ts` | **52/52 passed** |
 | API/auth integration tests | `node server/test-api.mjs` | **22/22 passed** (server on :3001) |
+| Real-image vision test (burger, roti, biryani, laptop) | `node server/test-photos.mjs` | **9/9 passed** (server on :3001) |
 | Server health | `GET /health` | `ok`, models `gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.5-flash` |
 
 ### Logic tests cover
@@ -32,11 +33,30 @@ Every check below was actually executed in this environment (Windows, Git Bash, 
 - Analyze endpoint rejects missing/tiny image payloads with controlled 400.
 - Delete account; old token invalid afterward.
 
+## Real-image vision test results (2026-12-18, final run)
+
+Test images are **photorealistic generated images** in `server/test-photos/` (burger, roti with a side bowl, chicken biryani with raita, laptop). They are real JPEG pixels sent through the real app pipeline, not camera photos from a phone.
+
+| Image | Result | Nutrition |
+|---|---|---|
+| burger.jpg | Cheeseburger | 220g = 550 kcal (verified) |
+| roti.jpg | Roti + Dal (AI named the side "Lentil Soup") | Roti 80g = 200 kcal + Dal 250g = 300 kcal, total 500 kcal (verified) |
+| biryani.jpg | Chicken Biryani + Raita | Chicken Biryani 350g = 539 kcal + Raita 100g = 60 kcal, total 599 kcal (verified) |
+| laptop.jpg | Rejected as non-food | No items invented |
+| synthetic test pattern | Rejected as non-food | No items invented |
+
+Earlier findings in this test pass and fixes made:
+- "Curry" matched **Spices (mixed)** at 250g (275 kcal for a bowl of spices). Fixed: removed the `curry` → `masala` synonym, added Mixed Vegetable Curry and Raita entries, tightened the composite-food matcher and prompt, and added raw exact-name matching so Masala Dosa / Veg Pulao no longer collapse into simpler dishes.
+- **Raita** had no database entry, so the app blocked Add to Diary. Added Raita (150g = 90 kcal).
+- Biryani failed once with HTTP 500 because one model timed out twice and used the whole time budget. Fixed: 70s per attempt, timeouts fail over to the next model immediately, 210s total budget, and the server error message is passed to the app.
+
+Re-run with: `npm run test:photos` (server on :3001).
+
 ## Not verified / not run
 
 | Item | Reason |
 |---|---|
-| Real food-photo identification (burger, roti, biryani, dosa, mixed meal, non-food photo) | No real photos available in this environment. Earlier synthetic non-food test passed in a prior session; run with `TEST_IMAGE_*` env vars. |
+| Real camera photos from a phone (dosa, mixed meal, poor lighting) | The test set uses photorealistic generated images; test with your own camera photos for final QA. |
 | Mobile UI on iPhone 13 / Android device (Expo Go) | Not viewed or clicked through on a device in this session. |
 | Native Android/iOS builds (EAS) | No EAS credentials / build service login in this environment. |
 | ESLint | No ESLint config or dependency in the project. |

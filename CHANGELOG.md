@@ -39,6 +39,14 @@ Format based on Keep a Changelog; this project uses semantic versioning.
 - `.env` files not ignored by git (secret leak risk).
 - Expo Doctor failures (splash schema, direct `@types/react-native` and `@expo/config-plugins`).
 
+### Vision accuracy fixes (real-image test pass)
+- Removed the `curry` → `masala` synonym that made "Curry" match "Spices (mixed)" and report ~750 kcal for a bowl of spices.
+- Added food database entries **Raita** (150g = 90 kcal) and **Mixed Vegetable Curry** (200g = 220 kcal); "Curry" now resolves to Mixed Vegetable Curry.
+- Added raw exact-name matching before synonym rewriting, so "Masala Dosa" and "Veg Pulao" keep their own nutrition instead of mapping to Dosa / Biryani.
+- Tightened composite-food matching and the AI prompt to prefer dish names over generic ingredient labels.
+- Improved provider failover: 70s per attempt, timeouts move straight to the next vision model, 210s total budget, and upstream error messages reach the app.
+- Added `server/test-photos/` sample images and `npm run test:photos` (9/9 pass).
+
 ### Security
 - Removed on-device plaintext passwords and fake Google login.
 - AI API key remains server-side only; `.env` files now ignored.

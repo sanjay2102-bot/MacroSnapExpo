@@ -45,7 +45,7 @@ Branch inspected: `master` (only `3f36676 Initial commit`; most app code was unt
 18. Portion editing, gram scaling, correction modal, non-food rejection, model failover chain were already implemented; kept intact.
 
 ### Nutrition / food data
-19. **Food database had duplicate entries** (`Lasagna` twice, `Margherita Pizza` / `Pizza Margherita`) and only ~104 entries despite a "190+" note. Removed duplicates; expanded to **193 unique entries** (oats, fruits, vegetables, seafood, paneer, protein supplements, packaged foods, Indian classics, restaurant meals). Unit tests verify uniqueness, coverage and macro scaling.
+19. **Food database had duplicate entries** (`Lasagna` twice, `Margherita Pizza` / `Pizza Margherita`) and only ~104 entries despite a "190+" note. Removed duplicates; expanded to **195 unique entries** (added Raita and Mixed Vegetable Curry after the image test pass; includes oats, fruits, vegetables, seafood, paneer, protein supplements, packaged foods, Indian classics, restaurant meals). Unit tests verify uniqueness, coverage and macro scaling.
 20. Search screen lacked autocomplete, favorites, recent foods, gram adjustment and meal type. Rebuilt.
 21. Manual entry always saved to Lunch with no feedback loop. Now uses selected meal type, local date, success message and Done action.
 
@@ -62,11 +62,11 @@ Branch inspected: `master` (only `3f36676 Initial commit`; most app code was unt
 
 ## 3. Still open / blockers
 
-- **Real meal-photo identification is unverified.** No real food photos were available; only logic/API/synthetic tests ran. Run `TEST_IMAGE_*` tests with real photos.
+- **Real camera-photo identification still needs final QA.** Photo-like generated test images (burger, roti, biryani, laptop) now pass 9/9 via `npm run test:photos`; test with actual camera photos on a phone for lighting/angle edge cases.
 - **Mobile UI was not viewed on a device/emulator.** Web export compiles; visual QA on iPhone 13/Android is still needed.
 - **Password reset email delivery is not configured.** Reset codes are logged on the server (and returned as `devCode` outside production). Needs an email provider for production.
 - **Google sign-in needs OAuth client IDs** (`EXPO_PUBLIC_GOOGLE_*_CLIENT_ID`, server `GOOGLE_CLIENT_ID`). The button shows a setup message until set.
 - **Cloud sync is not implemented.** Diary data is local per account id on the device; signing in protects the account and migrates guest data, but does not sync meals across devices.
 - **No Android/iOS native builds were produced** (no EAS credentials in this environment).
 - **ESLint is not installed** in the project; no lint run was possible.
-- AI provider latency (25–65 s) and 503 load errors remain provider-side; the client waits up to 5 minutes and the server fails over across vision models.
+- AI provider latency (25–65 s) and 503 load errors remain provider-side; the client waits up to 5 minutes. The server retries 503s, fails over on timeouts (70 s per attempt), and returns upstream errors to the app.

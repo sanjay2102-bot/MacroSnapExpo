@@ -43,6 +43,7 @@
     "typecheck": "tsc --noEmit",
     "test:logic": "cd server && npx tsx test-logic.ts",
     "test:api": "node server/test-api.mjs",
+    "test:photos": "node server/test-photos.mjs",
     "doctor": "npx expo-doctor"
   },
   "private": true

@@ -100,7 +100,17 @@ check('Cheeseburger resolves to a burger entry', !!burgerMatch.entry && /burger/
 const yogurtForBurger = FOOD_DATABASE.find((f) => f.name === 'Plain Yogurt');
 check('Cheeseburger is not mapped to Plain Yogurt', burgerMatch.entry !== yogurtForBurger);
 const dosaMatch = findBestDatabaseMatch('Masala Dosa');
-check('Masala Dosa resolves to a dosa entry', !!dosaMatch.entry && /dosa/i.test(dosaMatch.entry.name), `${dosaMatch.entry?.name} score=${dosaMatch.score}`);
+check('Masala Dosa resolves to Masala Dosa (not plain Dosa)', dosaMatch.entry?.name === 'Masala Dosa', `${dosaMatch.entry?.name} score=${dosaMatch.score}`);
+const pulaoMatch = findBestDatabaseMatch('Veg Pulao');
+check('Veg Pulao resolves to Veg Pulao', pulaoMatch.entry?.name === 'Veg Pulao', `${pulaoMatch.entry?.name} score=${pulaoMatch.score}`);
+const curryMatch = findBestDatabaseMatch('Curry');
+check('generic Curry resolves to a curry dish, not Spices', !!curryMatch.entry && /curry/i.test(curryMatch.entry.name) && !/spices/i.test(curryMatch.entry.name), `${curryMatch.entry?.name} score=${curryMatch.score}`);
+const raitaMatch = findBestDatabaseMatch('Raita');
+check('Raita has a database entry', !!raitaMatch.entry && /raita/i.test(raitaMatch.entry.name) && raitaMatch.score >= 70, `${raitaMatch.entry?.name} score=${raitaMatch.score}`);
+const chickenCurryMatch = findBestDatabaseMatch('Chicken Curry');
+check('Chicken Curry resolves to Chicken Curry', chickenCurryMatch.entry?.name === 'Chicken Curry', `${chickenCurryMatch.entry?.name} score=${chickenCurryMatch.score}`);
+const spicesMatch = findBestDatabaseMatch('Spices (mixed)');
+check('Explicit Spices still resolves to Spices (mixed)', spicesMatch.entry?.name === 'Spices (mixed)', `${spicesMatch.entry?.name} score=${spicesMatch.score}`);
 
 const failed = results.filter((r) => !r.pass);
 console.log(`\n${results.length - failed.length}/${results.length} logic tests passed`);

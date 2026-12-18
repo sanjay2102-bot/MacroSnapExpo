@@ -175,10 +175,10 @@ const VISION_MODELS: string[] = (
 const VISION_CONFIG = {
   provider: process.env.VISION_PROVIDER || 'gemini',
   models: VISION_MODELS,
-  timeout: 120000, // 120s per attempt — observed provider latency under load is 25-65s
+  timeout: 70000, // 70s per attempt — observed provider latency under load is 25-65s
   maxImageSize: 5 * 1024 * 1024, // 5MB max
-  maxAttemptsPerModel: 2, // retry transient 503s
-  totalBudgetMs: 240000, // global deadline across all models/attempts (4 min)
+  maxAttemptsPerModel: 2, // retry transient 503s only; timeouts fail over immediately
+  totalBudgetMs: 210000, // 3 models x 70s worst case — leaves client headroom
 };
 
 const AI_API_KEY = process.env.AI_API_KEY;
@@ -244,7 +244,7 @@ DECISION RULES (follow them strictly):
 1. Is the image FOOD at all? Decide from the actual pixels. A burger, pizza, biryani, roti, dosa, idli, chicken curry, samosa, paneer dish, cake, fruit, packaged food with visible product, or any prepared dish = food. A random room, a leg/body, clothes, a laptop, furniture, a wall, screenshots, or anything inedible = NOT food.
 2. If NOT food: set food_detected=false, image_type="non_food", confidence=0.95+, items=[] and put a short reason in "message". NEVER invent a food name for a non-food image.
 3. If the photo is too blurry/dark/close to tell: food_detected=false, image_type="unclear", items=[].
-4. If food IS detected: identify every distinct food item visible (up to 5). Use simple, common English names. Include the cuisine style when relevant (e.g. "Chicken Biryani", "Masala Dosa", "Roti", "Butter Chicken", "Cheeseburger", "Margherita Pizza").
+4. If food IS detected: identify every distinct food item visible (up to 5). Use simple, common English names. Include the cuisine style when relevant (e.g. "Chicken Biryani", "Masala Dosa", "Roti", "Butter Chicken", "Cheeseburger", "Margherita Pizza"). Name actual dishes, not ingredients or vague labels: write "Mixed Vegetable Curry" instead of "Curry", "Raita" for the yogurt side, "Steamed Rice" instead of "Rice", and never output "Spices" as a food item. If a side dish or bowl is visible, identify it specifically (e.g. "Raita", "Chicken Curry").
 5. Estimate a realistic portion in grams for each item from visual cues (plate size, utensils, hands). Typical single servings: roti 40g, dosa 80g, idli 60g each, biryani plate 250g, burger 120g, pizza slice 80g, curry bowl 250g.
 6. "quantity" is how many separate pieces/units are visible of that item; estimated_grams is the TOTAL weight for all of them together.
 7. Do NOT output any nutrition values (calories, protein, carbs, fat). You only identify foods and portions. Nutrition is looked up from a verified database by the server.
@@ -415,6 +415,9 @@ async function callVisionAI(imageDataUrl: string): Promise<VisionAIResponse> {
         if (msg.includes('authentication failed')) throw err;
         errors.push(`${model}#${attempt}: ${msg}`);
         console.error(`[vision] ${model} attempt ${attempt} failed: ${msg}`);
+        // A timeout means the model is hanging. Retrying it would burn the
+        // whole budget, so move straight to the next vision model.
+        if (msg.includes('timed out')) break;
         if (attempt < VISION_CONFIG.maxAttemptsPerModel) {
           await new Promise((r) => setTimeout(r, 800 * attempt)); // small backoff
         }
@@ -843,9 +846,12 @@ app.post('/api/analyze-food', async (req, res) => {
     });
   } catch (error) {
     console.error('Analysis endpoint error:', error);
-    return res.status(500).json({
+    const msg = error instanceof Error ? error.message : '';
+    const isUpstream =
+      msg.includes('Vision AI') || msg.includes('timed out') || msg.includes('authentication');
+    return res.status(isUpstream ? 503 : 500).json({
       success: false,
-      error: "Couldn't analyze this image. Please try again.",
+      error: isUpstream ? msg : "Couldn't analyze this image. Please try again.",
     });
   }
 });

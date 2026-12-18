@@ -117,6 +117,9 @@ async function testFoodImage(name, filePath, expectKeyword) {
       return;
     }
     const names = json.items.map((i) => i.name).join(', ');
+    const detailItems = json.items
+      .map((i) => `${i.name} ${i.estimated_grams ?? i.estimatedGrams}g ${i.calories}kcal [${i.nutritionSource ?? '?'}]`)
+      .join(' | ');
     const hasMatch = json.items.some((i) => i.dbMatch);
     if (!hasMatch) {
       record(label, false, `food detected (${names}) but NO nutrition-database match`);
@@ -132,7 +135,7 @@ async function testFoodImage(name, filePath, expectKeyword) {
     record(
       label,
       keywordHit && scaled,
-      `identified: ${names}; nutrition ${scaled ? 'scaled from FOOD_DATABASE' : 'INVALID'}; total=${json.total?.calories} kcal`
+      `identified: ${detailItems}; nutrition ${scaled ? 'scaled from FOOD_DATABASE' : 'INVALID'}; total=${json.total?.calories} kcal`
     );
   } catch (err) {
     record(label, false, err.message);

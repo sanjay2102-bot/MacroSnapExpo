@@ -71,7 +71,7 @@ const BASIC_INGREDIENTS = [
   { keywords: ['chicken', 'chicken breast', 'chicken thigh', 'chicken meat'], name: 'Chicken (cooked)', serving: '100g', calories: 165, protein: 31, carbs: 0, fat: 3.6 },
   { keywords: ['rice', 'white rice', 'steamed rice', 'boiled rice', 'cooked rice'], name: 'White Rice (cooked)', serving: '100g', calories: 130, protein: 2.7, carbs: 28, fat: 0.3 },
   { keywords: ['yogurt', 'curd', 'dahi', 'plain yogurt'], name: 'Plain Yogurt', serving: '100g', calories: 59, protein: 10, carbs: 3.6, fat: 0.4 },
-  { keywords: ['spices', 'masala', 'curry powder', 'indian spices'], name: 'Spices (mixed)', serving: '10g', calories: 30, protein: 1, carbs: 6, fat: 1 },
+  { keywords: ['spices', 'spice mix', 'curry powder', 'garam masala', 'ground spices'], name: 'Spices (mixed)', serving: '10g', calories: 30, protein: 1, carbs: 6, fat: 1 },
   { keywords: ['lettuce', 'salad greens', 'greens'], name: 'Lettuce', serving: '100g', calories: 15, protein: 1.4, carbs: 2.9, fat: 0.2 },
   { keywords: ['mayonnaise', 'mayo'], name: 'Mayonnaise', serving: '15g', calories: 100, protein: 0.2, carbs: 0.1, fat: 11 },
   { keywords: ['egg', 'eggs', 'boiled egg'], name: 'Boiled Egg', serving: '1 large (50g)', calories: 78, protein: 6.3, carbs: 0.6, fat: 5.3 },
@@ -284,6 +284,8 @@ const EXTRA_FOODS = [
   { keywords: ['hot dog'], name: 'Hot Dog', serving: '1 hot dog (120g)', calories: 290, protein: 11, carbs: 24, fat: 16 },
   { keywords: ['cheese pizza', 'pizza slice'], name: 'Cheese Pizza', serving: '1 slice (100g)', calories: 270, protein: 11, carbs: 30, fat: 11 },
   { keywords: ['chicken shorba', 'clear soup'], name: 'Chicken Clear Soup', serving: '1 bowl (250ml)', calories: 90, protein: 10, carbs: 4, fat: 3 },
+  { keywords: ['raita', 'cucumber raita', 'onion raita', 'boondi raita', 'curd raita', 'yogurt dip'], name: 'Raita', serving: '1 bowl (150g)', calories: 90, protein: 4.5, carbs: 8, fat: 4.5 },
+  { keywords: ['mixed curry', 'vegetable curry', 'mix veg curry', 'curry'], name: 'Mixed Vegetable Curry', serving: '1 bowl (200g)', calories: 220, protein: 6, carbs: 16, fat: 15 },
   { keywords: ['biryani', 'mutton biryani', 'veg biryani'], name: 'Veg Biryani', serving: '1 plate (250g)', calories: 340, protein: 8, carbs: 52, fat: 11 },
 ];
 

@@ -68,10 +68,9 @@ const FOOD_SYNONYMS: Record<string, string[]> = {
   'roti': ['chapati', 'phulka', 'whole wheat flatbread'],
   'naan': ['tandoori naan', 'butter naan'],
   'paratha': ['parantha', 'stuffed paratha'],
-  'biryani': ['biriyani', 'pulao', 'pilaf'],
-  'curry': ['masala', 'gravy'],
+  'biryani': ['biriyani'],
   'salad': ['mixed salad', 'vegetable salad'],
-  'dosa': ['dose', 'masala dosa'],
+  'dosa': ['dose'],
   'idli': ['idly', 'steamed rice cake'],
   'vada': ['wada', 'medu vada'],
   'sambar': ['sambhar', 'lentil stew'],
@@ -211,7 +210,9 @@ export function findCompositePattern(name: string): { pattern: string; ingredien
   
   for (const [pattern, data] of Object.entries(COMPOSITE_FOOD_PATTERNS)) {
     const patternNormalized = normalizeFoodName(pattern);
-    if (normalized.includes(patternNormalized) || patternNormalized.includes(normalized)) {
+    // Only match when the input names the full composite dish. Reverse
+    // matching made a generic "Curry" behave like "Chicken Curry".
+    if (normalized === patternNormalized || normalized.includes(patternNormalized)) {
       return { pattern, ...data };
     }
   }
@@ -223,6 +224,18 @@ export function findCompositePattern(name: string): { pattern: string; ingredien
  * Find the best database match for a food name using multiple strategies
  */
 export function findBestDatabaseMatch(name: string): { entry: FoodDBEntry | null; score: number; strategy: string } {
+  const raw = name.toLowerCase().trim();
+  if (!raw) return { entry: null, score: 0, strategy: 'empty' };
+
+  // Strategy 0: exact raw name match, before synonym rewriting. This keeps
+  // distinct dishes (e.g. "Masala Dosa", "Veg Pulao") from collapsing into
+  // a simpler dish with different calories.
+  for (const food of FOOD_DATABASE) {
+    if (food.name.toLowerCase() === raw) {
+      return { entry: food, score: 100, strategy: 'exact-name' };
+    }
+  }
+
   const normalized = normalizeFoodName(name);
   if (!normalized) return { entry: null, score: 0, strategy: 'empty' };
 

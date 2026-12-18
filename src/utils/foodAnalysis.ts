@@ -239,7 +239,14 @@ async function callBackendVisionAI(imageData: string): Promise<VisionAIResponse>
   const rawText = await response.text();
   if (!response.ok) {
     console.error('Analysis server error:', response.status, rawText.slice(0, 200));
-    throw new Error(ANALYSIS_FAILED_MESSAGE);
+    let message = ANALYSIS_FAILED_MESSAGE;
+    try {
+      const parsedError = JSON.parse(rawText);
+      if (typeof parsedError?.error === 'string' && parsedError.error) message = parsedError.error;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new Error(message);
   }
 
   let data: unknown;
