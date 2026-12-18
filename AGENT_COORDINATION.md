@@ -40,3 +40,34 @@ Not touched: `server/index.ts` vision pipeline (model chain, prompt, failover), 
 ## Branch / commit plan
 - Commit work on a separate branch `production-readiness` created from the current worktree; `master` is left untouched.
 - Do not push without the user's approval.
+
+## Final polish & QA pass (2026-12-18)
+
+### Files changed in this pass
+| Area | Owner | Files |
+|---|---|---|
+| Auth endpoint + web routing | Freebuff | `.env` (not committed), `src/utils/foodAnalysis.ts` (`resolveBackendApiEndpoint` web fallback) |
+| Persistence + notes | Freebuff | `src/context/AppContext.tsx`, `src/models/index.ts`, `src/utils/nutrition.ts` |
+| Diary + notes + summary | Freebuff | `app/diary/index.tsx` |
+| Manual entry | Freebuff | `app/(tabs)/add-food/manual-entry.tsx` |
+| Search + recent/favorites | Freebuff | `app/(tabs)/add-food/search-food.tsx`, `src/data/foods.ts` (search ranking/typo) |
+| Camera corrections + review flow | Freebuff | `app/(tabs)/add-food/camera.tsx`, `src/components/CorrectionModal.tsx` (new) |
+| Add Food tab | Freebuff | `app/(tabs)/add-food/index.tsx` |
+| Dashboard + exercise sheet | Freebuff | `app/(tabs)/dashboard/index.tsx` |
+| Profile saves + sign out/delete | Freebuff | `app/profile/index.tsx` |
+| Design system / web fixes | Freebuff | `app/(tabs)/_layout.tsx`, `src/components/ui/Button.tsx`, `src/components/ui/Input.tsx` |
+| Confirm helper | Freebuff | `src/utils/confirm.ts` (new) |
+| Tests | Freebuff | `server/test-logic.ts` |
+| Docs | Freebuff | `UX_AUDIT.md`, `BUG_TRACKER.md`, `QA_TEST_MATRIX.md`, `TEST_REPORT.md`, `CHANGELOG.md`, `AGENT_COORDINATION.md`, `RELEASE_CHECKLIST.md` |
+
+### State checked before this pass
+- `git status`: only pre-existing untracked files from other sessions; no uncommitted tracked changes from other agents.
+- No other agent worktrees/branches were present. `FCC Client Proxy`, `Hans` and other `Freebuff` work was preserved. No force-push, reset, or production data change.
+
+### New conventions
+- State mutations in `AppContext` are async and persist BEFORE updating state. UI must `await` them before showing success.
+- `MealEntry.notes?: string` stores notes; empty/whitespace means no note.
+- Use `confirmAction` / `notify` from `src/utils/confirm.ts` for confirmations and simple alerts so web works.
+- Do not put reserved CSS keys like `outline` inside React Native Web style objects; use long-form names (`outlineColor`).
+- Camera correction lives in `src/components/CorrectionModal.tsx`; keep it rendered from the result screen.
+- Web preview uses `localhost:3001`; physical devices use the current LAN IP in `.env` (`192.168.0.102:3001` right now — update it if DHCP changes).

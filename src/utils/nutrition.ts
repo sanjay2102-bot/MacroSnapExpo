@@ -9,6 +9,7 @@ import {
   ActivityLevel,
   GoalType,
   MealEntry,
+  ExerciseEntry,
 } from '@/models';
 
 // ---------------------------------------------------------------------------
@@ -164,6 +165,46 @@ export function getMealsForDate(meals: MealEntry[], date: string = getTodayISO()
 /** Totals for a specific ISO date. */
 export function getTotalsForDate(meals: MealEntry[], date: string = getTodayISO()): NutritionTotals {
   return sumMeals(getMealsForDate(meals, date));
+}
+
+/**
+ * Daily intake summary.
+ *   Gross intake = sum of food calories
+ *   Net intake   = Gross intake - exercise calories
+ *   Remaining    = Daily goal - Net intake
+ * Exercise stays separate from food totals and is never mixed into macros.
+ */
+export interface DailySummary {
+  grossCalories: number;
+  exerciseCalories: number;
+  netCalories: number;
+  remainingCalories: number;
+  overBudget: boolean;
+  foodTotals: NutritionTotals;
+}
+
+export function getDailySummary(
+  meals: MealEntry[],
+  exercises: ExerciseEntry[],
+  date: string,
+  goalCalories: number
+): DailySummary {
+  const foodTotals = getTotalsForDate(meals, date);
+  const exerciseCalories = exercises
+    .filter((e) => (e.date || '').slice(0, 10) === date)
+    .reduce((sum, e) => sum + (Number.isFinite(e.caloriesBurned) ? e.caloriesBurned : 0), 0);
+  const grossCalories = foodTotals.calories;
+  const netCalories = grossCalories - exerciseCalories;
+  const safeGoal = Number.isFinite(goalCalories) ? goalCalories : 0;
+  const remainingCalories = safeGoal - netCalories;
+  return {
+    grossCalories,
+    exerciseCalories,
+    netCalories,
+    remainingCalories,
+    overBudget: remainingCalories < 0,
+    foodTotals,
+  };
 }
 
 /**

@@ -7,8 +7,11 @@ import {
   TouchableOpacity,
   Alert,
   ScrollView,
+  Modal,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useAppContext } from '@/context/AppContext';
@@ -24,6 +27,7 @@ import { Display, Headline, Title, Body, Label, Caption, Numeric } from '@/compo
 import { Divider } from '@/components/ui/Divider';
 import { useThemedStyles, useThemeTokens as useTheme } from '@/theme';
 import { Input } from '@/components/ui/Input';
+import { confirmAction, notify } from '@/utils/confirm';
 
 const mealOrder: MealType[] = [MealType.BREAKFAST, MealType.LUNCH, MealType.DINNER, MealType.SNACK];
 
@@ -46,9 +50,10 @@ const macroConfig = {
 interface NutritionSummaryProps {
   dailyGoal: DailyGoal | null;
   consumed: { calories: number; protein: number; carbs: number; fat: number };
+  exerciseCalories?: number;
 }
 
-const NutritionSummary = ({ dailyGoal, consumed }: NutritionSummaryProps) => {
+const NutritionSummary = ({ dailyGoal, consumed, exerciseCalories = 0 }: NutritionSummaryProps) => {
   const theme = useTheme();
   const themedStyles = useThemedStyles((themeTokens) => ({
     container: {
@@ -114,7 +119,11 @@ const NutritionSummary = ({ dailyGoal, consumed }: NutritionSummaryProps) => {
     },
   }));
 
-  const caloriesProgress = dailyGoal ? Math.min(consumed.calories / dailyGoal.calories, 1) : 0;
+  // Net intake = food calories - exercise calories. Remaining uses net.
+  const netCalories = consumed.calories - exerciseCalories;
+  const remainingCalories = dailyGoal ? dailyGoal.calories - netCalories : 0;
+  const grams = (n: number) => Math.round(n * 10) / 10;
+  const caloriesProgress = dailyGoal && dailyGoal.calories > 0 ? Math.min(Math.max(netCalories, 0) / dailyGoal.calories, 1) : 0;
   const proteinProgress = dailyGoal ? Math.min(consumed.protein / dailyGoal.protein, 1) : 0;
   const carbsProgress = dailyGoal ? Math.min(consumed.carbs / dailyGoal.carbs, 1) : 0;
   const fatProgress = dailyGoal ? Math.min(consumed.fat / dailyGoal.fat, 1) : 0;
@@ -132,12 +141,15 @@ const NutritionSummary = ({ dailyGoal, consumed }: NutritionSummaryProps) => {
         >
           <View style={{ alignItems: 'center' }}>
             <Numeric style={themedStyles.calorieText}>{Math.round(consumed.calories)}</Numeric>
-            <Label style={themedStyles.calorieSubtext}>kcal consumed</Label>
+            <Label style={themedStyles.calorieSubtext}>kcal eaten</Label>
           </View>
         </CircularProgress>
-                  {dailyGoal && (
-          <Caption style={{ ...themedStyles.calorieSubtext, marginTop: theme.spacing[2] }}>
-            {Math.abs(dailyGoal.calories - consumed.calories)} kcal {consumed.calories > dailyGoal.calories ? 'over' : 'remaining'} of {dailyGoal.calories}
+        {(dailyGoal || exerciseCalories > 0) && (
+          <Caption style={{ ...themedStyles.calorieSubtext, marginTop: theme.spacing[2], textAlign: 'center' }}>
+            {dailyGoal
+              ? `${Math.abs(Math.round(remainingCalories))} kcal ${remainingCalories < 0 ? 'over' : 'remaining'} of ${dailyGoal.calories}`
+              : `${Math.round(remainingCalories)} kcal remaining`}
+            {exerciseCalories > 0 || dailyGoal ? `\nFood ${Math.round(consumed.calories)} − Exercise ${Math.round(exerciseCalories)} = Net ${Math.round(netCalories)} kcal` : ''}
           </Caption>
         )}
       </View>
@@ -221,6 +233,12 @@ const FoodRow = ({ meal, onPress, onDelete }: FoodRowProps) => {
       color: themeTokens.colors.textTertiary,
       marginTop: themeTokens.spacing[1],
     },
+    foodNotes: {
+      ...themeTokens.typography.bodySmall,
+      color: themeTokens.colors.textSecondary,
+      marginTop: themeTokens.spacing[1],
+      fontStyle: 'italic' as const,
+    },
     nutrition: {
       alignItems: 'flex-end' as const,
     },
@@ -260,14 +278,13 @@ const FoodRow = ({ meal, onPress, onDelete }: FoodRowProps) => {
   const config = mealConfig[meal.mealType];
 
   const handleLongPress = () => {
-    Alert.alert(
-      'Delete Meal',
-      `Remove "${meal.foodName}" from your diary?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: onDelete },
-      ]
-    );
+    confirmAction({
+      title: 'Delete Meal',
+      message: `Remove "${meal.foodName}" from your diary?`,
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: onDelete,
+    });
   };
 
   return (
@@ -277,7 +294,7 @@ const FoodRow = ({ meal, onPress, onDelete }: FoodRowProps) => {
       activeOpacity={0.7}
       style={themedStyles.container}
       testID={`food-row-${meal.id}`}
-      accessibilityLabel={`${meal.foodName}, ${meal.calories} calories`}
+      accessibilityLabel={`${meal.foodName}, ${meal.calories} calories${meal.notes?.trim() ? `, note: ${meal.notes.trim()}` : ''}`}
       accessibilityHint="Double tap to edit, long press to delete"
     >
       <View style={themedStyles.foodIcon}>
@@ -286,6 +303,9 @@ const FoodRow = ({ meal, onPress, onDelete }: FoodRowProps) => {
       <View style={themedStyles.foodInfo}>
         <Title style={themedStyles.foodName} numberOfLines={2}>{meal.foodName}</Title>
         <Body style={themedStyles.foodServing}>{meal.serving}</Body>
+        {!!meal.notes?.trim() && (
+          <Body style={themedStyles.foodNotes} numberOfLines={3}>Note: {meal.notes.trim()}</Body>
+        )}
       </View>
       <View style={themedStyles.nutrition}>
         <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 2 }}>
@@ -462,12 +482,15 @@ interface AddMealModalProps {
   visible: boolean;
   date: string;
   onClose: () => void;
-  onSave: (meal: MealEntry) => void;
+  onSave: (meal: MealEntry) => Promise<void>;
   initialMeal?: MealEntry;
 }
 
 const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealModalProps) => {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const themedStyles = useThemedStyles((themeTokens) => ({
     overlay: {
       flex: 1,
@@ -480,8 +503,8 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
       borderTopRightRadius: themeTokens.borderRadius.xl,
       paddingHorizontal: themeTokens.layout.screenPaddingHorizontal,
       paddingTop: themeTokens.spacing[4],
-      paddingBottom: themeTokens.spacing[6],
-      maxHeight: '85%' as const,
+      paddingBottom: themeTokens.spacing[6] + insets.bottom,
+      maxHeight: '88%' as const,
       ...themeTokens.shadows.xl,
     },
     handle: {
@@ -535,10 +558,12 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
     carbs: initialMeal?.carbs?.toString() || '',
     fat: initialMeal?.fat?.toString() || '',
     mealType: initialMeal?.mealType || MealType.LUNCH,
+    notes: initialMeal?.notes || '',
   });
 
-  // Resync when the meal to edit changes.
+  // Resync when the meal to edit changes or the modal opens.
   React.useEffect(() => {
+    if (!visible) return;
     setFormData({
       foodName: initialMeal?.foodName || '',
       serving: initialMeal?.serving || '',
@@ -547,37 +572,62 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
       carbs: initialMeal?.carbs?.toString() || '',
       fat: initialMeal?.fat?.toString() || '',
       mealType: initialMeal?.mealType || MealType.LUNCH,
+      notes: initialMeal?.notes || '',
     });
-  }, [initialMeal]);
+    setSaveError(null);
+    setSaving(false);
+  }, [initialMeal, visible]);
 
   if (!visible) return null;
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving) return;
     const name = formData.foodName.trim();
     const cal = parseFloat(formData.calories);
-    if (!name || isNaN(cal) || cal < 0) {
-      Alert.alert('Missing info', 'Please enter a food name and a valid calorie amount.');
+    const protein = formData.protein.trim() === '' ? 0 : parseFloat(formData.protein);
+    const carbs = formData.carbs.trim() === '' ? 0 : parseFloat(formData.carbs);
+    const fat = formData.fat.trim() === '' ? 0 : parseFloat(formData.fat);
+    if (!name || !Number.isFinite(cal) || cal < 0 || cal > 100000) {
+      setSaveError('Enter a food name and a calorie amount between 0 and 100000.');
+      return;
+    }
+    if ([protein, carbs, fat].some((n) => !Number.isFinite(n) || n < 0)) {
+      setSaveError('Protein, carbs and fat must be 0 or more.');
       return;
     }
     const meal: MealEntry = {
       id: initialMeal?.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       foodName: name,
       serving: formData.serving.trim() || '1 serving',
-      calories: cal,
-      protein: parseFloat(formData.protein) || 0,
-      carbs: parseFloat(formData.carbs) || 0,
-      fat: parseFloat(formData.fat) || 0,
+      calories: Math.round(cal * 10) / 10,
+      protein,
+      carbs,
+      fat,
       mealType: formData.mealType,
       date,
-      source: 'manual',
+      source: initialMeal?.source || 'manual',
+      ...(formData.notes.trim() ? { notes: formData.notes.trim().slice(0, 300) } : {}),
     };
-    onSave(meal);
-    onClose();
+    setSaveError(null);
+    setSaving(true);
+    try {
+      await onSave(meal);
+      onClose();
+    } catch (e: any) {
+      // Keep the modal and every field so nothing the user typed is lost.
+      setSaveError(e?.message || 'Could not save this meal. Please try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    <View style={themedStyles.overlay} testID="add-meal-modal">
-      <View style={themedStyles.modal}>
+    <Modal visible={visible} transparent animationType={Platform.OS === 'web' ? 'none' : 'slide'} onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={themedStyles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+      <View style={themedStyles.modal} testID="add-meal-modal">
         <View style={themedStyles.handle} />
         <Headline style={themedStyles.title}>
           {initialMeal ? 'Edit Meal' : 'Quick Add Meal'}
@@ -634,12 +684,22 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
           </View>
 
           <Input
-            style={themedStyles.halfInput}
             label="Fat (g)"
             placeholder="e.g., 10"
             value={formData.fat}
             onChangeText={(text) => setFormData({ ...formData, fat: text })}
             keyboardType="decimal-pad"
+            variant="outlined"
+          />
+
+          <Input
+            label="Note (optional)"
+            placeholder="e.g., homemade, extra oil, ate half"
+            value={formData.notes}
+            onChangeText={(text) => setFormData({ ...formData, notes: text })}
+            multiline
+            maxLength={300}
+            inputStyle={{ minHeight: 84, textAlignVertical: 'top' }}
             variant="outlined"
           />
 
@@ -659,11 +719,18 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
             ))}
           </View>
 
+          {saveError && (
+            <View style={{ backgroundColor: theme.colors.errorLight, padding: theme.spacing[3], borderRadius: theme.borderRadius.md }}>
+              <Text style={{ color: theme.colors.error, fontSize: 13 }}>{saveError}</Text>
+            </View>
+          )}
+
           <View style={themedStyles.buttons}>
             <Button
               variant="outline"
               size="md"
-              onPress={onClose}
+              onPress={saving ? undefined : onClose}
+              disabled={saving}
               style={themedStyles.button}
             >
               Cancel
@@ -672,6 +739,8 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
               variant="primary"
               size="md"
               onPress={handleSave}
+              loading={saving}
+              disabled={saving}
               style={themedStyles.button}
             >
               {initialMeal ? 'Save Changes' : 'Add Meal'}
@@ -679,7 +748,8 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
           </View>
         </ScrollView>
       </View>
-    </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 };
 
@@ -688,7 +758,7 @@ const AddMealModal = ({ visible, date, onClose, onSave, initialMeal }: AddMealMo
 // Main Diary Screen
 // ============================================================================
 export default function DiaryScreen() {
-  const { state, addMeal, updateMeal, removeMeal } = useAppContext();
+  const { state, addMeal, updateMeal, removeMeal, getExerciseCaloriesForDate } = useAppContext();
   const router = useRouter();
   const [selectedDate, setSelectedDate] = useState<string>(getTodayISO());
   const [showAddMealModal, setShowAddMealModal] = useState(false);
@@ -720,15 +790,30 @@ export default function DiaryScreen() {
     setShowAddMealModal(true);
   }, []);
 
+  const exerciseCalories = getExerciseCaloriesForDate(selectedDate);
+  // Match the dashboard's default goal so a new account still sees remaining calories.
+  const dailyGoal: DailyGoal = state.dailyGoal || {
+    id: 'default',
+    calories: 2200,
+    protein: 150,
+    carbs: 250,
+    fat: 70,
+    date: getTodayISO(),
+  };
+
   const handleDeleteMeal = useCallback((meal: MealEntry) => {
-    removeMeal(meal.id);
+    void removeMeal(meal.id).catch((e: any) => {
+      notify('Could not delete', e?.message || 'Please try again.');
+    });
   }, [removeMeal]);
 
-  const handleSaveMeal = useCallback((meal: MealEntry) => {
+  const handleSaveMeal = useCallback(async (meal: MealEntry) => {
+    // Errors propagate to AddMealModal, which keeps the form open and shows
+    // the message so the user does not lose what they typed.
     if (mealToEdit) {
-      updateMeal(meal);
+      await updateMeal(meal);
     } else {
-      addMeal(meal);
+      await addMeal(meal);
     }
     setMealToEdit(undefined);
   }, [mealToEdit, addMeal, updateMeal]);
@@ -827,8 +912,9 @@ export default function DiaryScreen() {
           if (item.id === 'nutrition') {
             return (
               <NutritionSummary
-                dailyGoal={state.dailyGoal}
+                dailyGoal={dailyGoal}
                 consumed={consumed}
+                exerciseCalories={exerciseCalories}
               />
             );
           }
@@ -844,6 +930,7 @@ export default function DiaryScreen() {
         }}
         contentContainerStyle={themedStyles.scrollContent}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       />
 
       <AddMealModal

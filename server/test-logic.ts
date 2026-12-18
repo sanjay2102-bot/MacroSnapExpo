@@ -15,6 +15,7 @@ import {
   getTotalsForDate,
   buildCalorieHistory,
   buildWeightHistory,
+  getDailySummary,
 } from '../src/utils/nutrition';
 import { FOOD_DATABASE, searchFoods } from '../src/data/foods';
 import { calculateNutritionFromEntry, findBestDatabaseMatch, getReferenceGrams } from '../src/utils/foodNameMatching';
@@ -82,6 +83,32 @@ for (const required of ['roti', 'chapati', 'dosa', 'rice', 'egg', 'chicken', 'pa
 }
 check('searchFoods is case-insensitive', searchFoods('ROTI').some((f) => f.name === 'Roti'));
 check('searchFoods partial autocomplete "chick"', searchFoods('chick').some((f) => f.name.toLowerCase().includes('chicken')));
+check('searchFoods exact result ranks first', searchFoods('roti')[0]?.name === 'Roti', searchFoods('roti')[0]?.name);
+check('searchFoods typo "chiken" still finds chicken', searchFoods('chiken').some((f) => /chicken/i.test(f.name)), searchFoods('chiken').slice(0, 3).map((f) => f.name).join(', '));
+check('searchFoods typo "biryni" still finds biryani', searchFoods('biryni').some((f) => /biryani/i.test(f.name)), searchFoods('biryni').slice(0, 3).map((f) => f.name).join(', '));
+check('searchFoods empty query returns nothing', searchFoods('').length === 0 && searchFoods('   ').length === 0);
+check('searchFoods garbage does not return unrelated foods', searchFoods('zzzzqqq').length === 0, `${searchFoods('zzzzqqq').length} results`);
+
+// --- Gross / net / remaining summary ---
+const summaryMeals: MealEntry[] = [
+  { id: 's1', foodName: 'Roti', serving: '80g', calories: 200, protein: 6, carbs: 36, fat: 4, mealType: MealType.LUNCH, date: '2026-12-18' },
+  { id: 's2', foodName: 'Dal', serving: '250g', calories: 300, protein: 10, carbs: 50, fat: 8, mealType: MealType.LUNCH, date: '2026-12-18' },
+  { id: 's3', foodName: 'Old meal', serving: '1', calories: 500, protein: 20, carbs: 60, fat: 20, mealType: MealType.DINNER, date: '2026-12-17' },
+];
+const summaryExercises = [
+  { id: 'e1', name: 'Run', caloriesBurned: 250, durationMinutes: 30, date: '2026-12-18' },
+  { id: 'e2', name: 'Old run', caloriesBurned: 999, date: '2026-12-16' },
+];
+const daySummary = getDailySummary(summaryMeals, summaryExercises, '2026-12-18', 2000);
+eq('daily summary gross = food only', daySummary.grossCalories, 500);
+eq('daily summary exercise for that day only', daySummary.exerciseCalories, 250);
+eq('daily summary net = gross - exercise', daySummary.netCalories, 250);
+eq('daily summary remaining = goal - net', daySummary.remainingCalories, 1750);
+check('daily summary not over budget', !daySummary.overBudget);
+const overSummary = getDailySummary(summaryMeals, summaryExercises, '2026-12-18', 200);
+check('daily summary over budget flagged', overSummary.overBudget && overSummary.remainingCalories === -50, `remaining=${overSummary.remainingCalories}`);
+const noExercise = getDailySummary(summaryMeals, [], '2026-12-18', 2000);
+check('net equals gross without exercise', noExercise.netCalories === noExercise.grossCalories && noExercise.netCalories === 500);
 check('all foods have non-negative macros', FOOD_DATABASE.every((f) => f.calories >= 0 && f.protein >= 0 && f.carbs >= 0 && f.fat >= 0));
 check('all servings contain a gram/ml reference', FOOD_DATABASE.every((f) => /(\d+(?:\.\d+)?)\s*(g|gram|grams|ml)\b/i.test(f.serving)), '');
 

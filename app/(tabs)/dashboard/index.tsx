@@ -1,6 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Modal, TextInput, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useAppContext } from '@/context/AppContext';
@@ -9,7 +18,8 @@ import { Button } from '@/components/ui/Button';
 import { CircularProgress } from '@/components/ui/ProgressBar';
 import { MacroPill, ScreenHeader, EmptyState, StatCard } from '@/components/ui/Primitives';
 import { BarChart } from '@/components/ui/Charts';
-import { getTodayISO, formatDateLabel } from '@/utils/nutrition';
+import { getTodayISO, formatDateLabel, getDailySummary } from '@/utils/nutrition';
+import { confirmAction, notify } from '@/utils/confirm';
 
 export default function DashboardScreen() {
   const router = useRouter();
@@ -24,6 +34,7 @@ export default function DashboardScreen() {
     calorieHistory,
   } = useAppContext();
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
 
   const today = getTodayISO();
   const dayMeals = getMealsForDate(today);
@@ -32,10 +43,11 @@ export default function DashboardScreen() {
   const exerciseCalories = getExerciseCaloriesForDate(today);
   const dailyGoal = state.dailyGoal || { calories: 2200, protein: 150, carbs: 250, fat: 70 };
 
-  // Net calories = food calories - exercise calories.
-  const net = consumed.calories - exerciseCalories;
-  const remaining = dailyGoal.calories - net;
-  const overBudget = remaining < 0;
+  // Gross = food, Net = food - exercise, Remaining = goal - net.
+  const summary = getDailySummary(state.meals, state.exercises, today, dailyGoal.calories);
+  const net = summary.netCalories;
+  const remaining = summary.remainingCalories;
+  const overBudget = summary.overBudget;
   const progress = dailyGoal.calories > 0 ? Math.max(0, net) / dailyGoal.calories : 0;
   const dateString = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
   const ringColor = progress < 0.8 ? theme.colors.primary : progress < 1 ? theme.colors.warning : theme.colors.error;
@@ -46,6 +58,7 @@ export default function DashboardScreen() {
   const [exCalories, setExCalories] = useState('');
   const [exMinutes, setExMinutes] = useState('');
   const [exError, setExError] = useState<string | null>(null);
+  const [exSaving, setExSaving] = useState(false);
 
   const history = calorieHistory(7);
   const chartData = useMemo(
@@ -57,32 +70,46 @@ export default function DashboardScreen() {
     [history]
   );
 
-  const handleAddExercise = () => {
+  const handleAddExercise = async () => {
+    if (exSaving) return;
     const name = exName.trim();
     const cals = parseFloat(exCalories);
     const mins = exMinutes.trim() ? parseFloat(exMinutes) : undefined;
     if (!name) return setExError('Enter an activity name.');
     if (isNaN(cals) || cals <= 0 || cals > 5000) return setExError('Enter calories burned between 1 and 5000.');
     if (mins !== undefined && (isNaN(mins) || mins <= 0 || mins > 1440)) return setExError('Enter valid minutes.');
-    addExercise({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name,
-      caloriesBurned: Math.round(cals),
-      durationMinutes: mins ? Math.round(mins) : undefined,
-      date: today,
-    });
-    setExName('');
-    setExCalories('');
-    setExMinutes('');
     setExError(null);
-    setShowExercise(false);
+    setExSaving(true);
+    try {
+      await addExercise({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name,
+        caloriesBurned: Math.round(cals),
+        durationMinutes: mins ? Math.round(mins) : undefined,
+        date: today,
+      });
+      setExName('');
+      setExCalories('');
+      setExMinutes('');
+      setShowExercise(false);
+    } catch (e: any) {
+      // Keep the form open with the typed values so the user can retry.
+      setExError(e?.message || 'Could not save exercise. Please try again.');
+    } finally {
+      setExSaving(false);
+    }
   };
 
   const handleDeleteExercise = (id: string, name: string) => {
-    Alert.alert('Remove exercise?', `Remove "${name}" from today?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => removeExercise(id) },
-    ]);
+    confirmAction({
+      title: 'Remove exercise?',
+      message: `Remove "${name}" from today?`,
+      confirmText: 'Remove',
+      destructive: true,
+      onConfirm: () => {
+        void removeExercise(id).catch((e: any) => notify('Could not remove', e?.message || 'Please try again.'));
+      },
+    });
   };
 
   const s = useThemedStyles((t) => ({
@@ -115,6 +142,7 @@ export default function DashboardScreen() {
     quickRow: { flexDirection: 'row' as const, gap: t.spacing[2] },
     quickBtn: {
       flex: 1,
+      minHeight: 60,
       alignItems: 'center' as const,
       justifyContent: 'center' as const,
       paddingVertical: t.spacing[3],
@@ -200,6 +228,7 @@ export default function DashboardScreen() {
       borderRadius: t.borderRadius.md,
       paddingHorizontal: 14,
       paddingVertical: 12,
+      minHeight: 48,
       fontSize: 16,
       color: t.colors.textPrimary,
       backgroundColor: t.colors.surface,
@@ -209,8 +238,8 @@ export default function DashboardScreen() {
   }));
 
   return (
-    <SafeAreaView style={s.container} testID="dashboard-screen">
-      <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
+    <SafeAreaView style={s.container} edges={['top', 'left', 'right']} testID="dashboard-screen">
+      <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <ScreenHeader
           title="Today"
           subtitle={dateString}
@@ -220,7 +249,7 @@ export default function DashboardScreen() {
                 onPress={() => router.push('/progress')}
                 hitSlop={12}
                 accessibilityLabel="Open progress charts"
-                style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: theme.colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}
+                style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}
               >
                 <MaterialCommunityIcons name="chart-line" size={22} color={theme.colors.primary} />
               </TouchableOpacity>
@@ -228,7 +257,7 @@ export default function DashboardScreen() {
                 onPress={() => router.push('/profile')}
                 hitSlop={12}
                 accessibilityLabel="Open profile and settings"
-                style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: theme.colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}
+                style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}
               >
                 <MaterialCommunityIcons name="account" size={22} color={theme.colors.primary} />
               </TouchableOpacity>
@@ -314,7 +343,12 @@ export default function DashboardScreen() {
           <View style={s.card}>
             <View style={s.sectionHead}>
               <Text style={s.sectionTitle}>Exercise today</Text>
-              <TouchableOpacity onPress={() => setShowExercise(true)}>
+              <TouchableOpacity
+                onPress={() => setShowExercise(true)}
+                style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Add exercise"
+              >
                 <Text style={s.sectionLink}>Add</Text>
               </TouchableOpacity>
             </View>
@@ -328,7 +362,12 @@ export default function DashboardScreen() {
                   <Text style={s.exMeta}>{ex.durationMinutes ? `${ex.durationMinutes} min · ` : ''}log</Text>
                 </View>
                 <Text style={s.exKcal}>-{Math.round(ex.caloriesBurned)} kcal</Text>
-                <TouchableOpacity onPress={() => handleDeleteExercise(ex.id, ex.name)} hitSlop={10} accessibilityLabel={`Remove ${ex.name}`}>
+                <TouchableOpacity
+                  onPress={() => handleDeleteExercise(ex.id, ex.name)}
+                  style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${ex.name}`}
+                >
                   <MaterialCommunityIcons name="close-circle-outline" size={20} color={theme.colors.textTertiary} />
                 </TouchableOpacity>
               </View>
@@ -340,7 +379,12 @@ export default function DashboardScreen() {
         <View>
           <View style={s.sectionHead}>
             <Text style={s.sectionTitle}>Last 7 days</Text>
-            <TouchableOpacity onPress={() => router.push('/progress')}>
+            <TouchableOpacity
+              onPress={() => router.push('/progress')}
+              style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel="Open weekly progress details"
+            >
               <Text style={s.sectionLink}>Details</Text>
             </TouchableOpacity>
           </View>
@@ -359,7 +403,12 @@ export default function DashboardScreen() {
         <View>
           <View style={s.sectionHead}>
             <Text style={s.sectionTitle}>Today's Meals</Text>
-            <TouchableOpacity onPress={() => router.push('/diary')}>
+            <TouchableOpacity
+              onPress={() => router.push('/diary')}
+              style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel="Open food diary"
+            >
               <Text style={s.sectionLink}>See diary</Text>
             </TouchableOpacity>
           </View>
@@ -396,10 +445,14 @@ export default function DashboardScreen() {
       </ScrollView>
 
       {/* Exercise modal */}
-      <Modal visible={showExercise} transparent animationType="slide" onRequestClose={() => setShowExercise(false)}>
-        <View style={s.modalBackdrop}>
-          <View style={s.modalCard}>
-            <Text style={s.modalTitle}>Log Exercise</Text>
+      <Modal visible={showExercise} transparent animationType={Platform.OS === 'web' ? 'none' : 'slide'} onRequestClose={() => { if (!exSaving) setShowExercise(false); }}>
+        <KeyboardAvoidingView style={s.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <ScrollView
+            contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end' }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+          <View style={[s.modalCard, { paddingBottom: 24 + insets.bottom }]}>
             <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
               Exercise calories are kept separate from food intake and subtracted from your net calories.
             </Text>
@@ -439,15 +492,27 @@ export default function DashboardScreen() {
             </View>
             {exError && <Text style={s.modalError}>{exError}</Text>}
             <View style={s.modalRow}>
-              <Button variant="outline" style={{ flex: 1 }} onPress={() => setShowExercise(false)}>
+              <Button
+                variant="outline"
+                style={{ flex: 1 }}
+                onPress={() => setShowExercise(false)}
+                disabled={exSaving}
+              >
                 Cancel
               </Button>
-              <Button variant="primary" style={{ flex: 1 }} onPress={handleAddExercise}>
+              <Button
+                variant="primary"
+                style={{ flex: 1 }}
+                onPress={handleAddExercise}
+                loading={exSaving}
+                disabled={exSaving}
+              >
                 Add Exercise
               </Button>
             </View>
           </View>
-        </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );

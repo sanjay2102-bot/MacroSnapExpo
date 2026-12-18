@@ -70,8 +70,31 @@ function getExpoDevServerHost(): string | null {
   return hostUri.split(':')[0] || null;
 }
 
+function isPrivateLanHost(hostname: string): boolean {
+  return (
+    /^10\./.test(hostname) ||
+    /^192\.168\./.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(hostname)
+  );
+}
+
 export function resolveBackendApiEndpoint(): string {
   const configured = process.env.EXPO_PUBLIC_BACKEND_ENDPOINT?.trim();
+  // When the web preview runs on localhost, a LAN IP in .env is often stale
+  // (DHCP changes it) or blocked. Use the local server directly on web.
+  if (configured && Platform.OS === 'web' && typeof window !== 'undefined') {
+    const pageHost = window.location?.hostname;
+    if (pageHost === 'localhost' || pageHost === '127.0.0.1') {
+      try {
+        const parsed = new URL(configured);
+        if (isPrivateLanHost(parsed.hostname)) {
+          return `http://localhost:${parsed.port || DEFAULT_BACKEND_PORT}`;
+        }
+      } catch {
+        /* fall through to configured value */
+      }
+    }
+  }
   if (configured) return withoutTrailingSlash(configured);
 
   const expoHost = getExpoDevServerHost();

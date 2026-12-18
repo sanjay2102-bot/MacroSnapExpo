@@ -11,8 +11,10 @@ import {
   Image,
   ScrollView,
   TextInput,
+  Modal,
+  KeyboardAvoidingView,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView as Camera, useCameraPermissions } from 'expo-camera';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -24,6 +26,8 @@ import { Card } from '@/components/ui/Card';
 import { Divider } from '@/components/ui/Divider';
 import { SegmentedControl } from '@/components/ui/Primitives';
 import { Input } from '@/components/ui/Input';
+import { CorrectionModal } from '@/components/CorrectionModal';
+import { confirmAction } from '@/utils/confirm';
 import {
   recalculateForGrams,
   searchFoods,
@@ -99,281 +103,11 @@ function getNutritionSourceLabel(source: NutritionSource): string {
   }
 }
 
-// Correction Modal Component
-const CorrectionModal = ({
-  visible,
-  food,
-  onClose,
-  onSave,
-  onSearch,
-}: {
-  visible: boolean;
-  food: EditableFoodItem | null;
-  onClose: () => void;
-  onSave: (updatedFood: EditableFoodItem) => void;
-  onSearch: (query: string) => any[];
-}) => {
-  // Hooks must run unconditionally on every render — guard inside, never
-  // before a hook, or closing the modal throws "Rendered fewer hooks".
-  const theme = useTheme();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedFood, setSelectedFood] = useState<any | null>(null);
-  const [customName, setCustomName] = useState(food?.name ?? '');
-  const [customGrams, setCustomGrams] = useState(food?.estimatedGrams ?? 100);
-  const [searchResults, setSearchResults] = useState<any[]>([]);
-
-  useEffect(() => {
-    setSelectedFood(null);
-    setCustomName(food?.name ?? '');
-    setCustomGrams(food?.estimatedGrams ?? 100);
-    setSearchResults([]);
-    setSearchQuery('');
-  }, [visible, food]);
-
-  const handleSearch = (text: string) => {
-    setSearchQuery(text);
-    if (text.trim()) {
-      const results = onSearch(text);
-      setSearchResults(results);
-    } else {
-      setSearchResults([]);
-    }
-  };
-
-  const handleSelectFood = (entry: any) => {
-    setSelectedFood(entry);
-    setCustomName(entry.name);
-    setSearchQuery('');
-    setSearchResults([]);
-  };
-
-  const handleSave = () => {
-    if (!food) return;
-
-    let updatedFood: EditableFoodItem = { ...food };
-
-    if (selectedFood) {
-      // Use database entry. The reference weight lives inside the serving
-      // string ("1 plate (250g)"), so parseInt() alone would read "1".
-      const refMatch = String(selectedFood.serving ?? '').match(
-        /(\d+(?:\.\d+)?)\s*(?:g|gram|grams|ml)\b/i
-      );
-      const refGrams = refMatch ? parseFloat(refMatch[1]) : 100;
-      const scale = customGrams / refGrams;
-      const per100g = {
-        calories: (selectedFood.calories / refGrams) * 100,
-        protein: (selectedFood.protein / refGrams) * 100,
-        carbs: (selectedFood.carbs / refGrams) * 100,
-        fat: (selectedFood.fat / refGrams) * 100,
-      };
-      updatedFood = {
-        ...food,
-        name: selectedFood.name,
-        foodName: selectedFood.name,
-        estimatedGrams: customGrams,
-        estimatedServing: `${customGrams}g`,
-        servingSize: `${customGrams}g`,
-        calories: Math.round(selectedFood.calories * scale),
-        protein: Math.round(selectedFood.protein * scale * 10) / 10,
-        carbs: Math.round(selectedFood.carbs * scale * 10) / 10,
-        fat: Math.round(selectedFood.fat * scale * 10) / 10,
-        per100g,
-        dbMatch: true,
-        nutritionSource: 'verified',
-        nutritionConfidence: 1.0,
-        nutritionDetails: `From database: ${selectedFood.name}`,
-        ingredients: undefined,
-        nutritionLookupFailed: false,
-      };
-    } else {
-      // Custom entry - keep original macros but update name/grams
-      updatedFood = {
-        ...food,
-        name: customName,
-        foodName: customName,
-        estimatedGrams: customGrams,
-        estimatedServing: `${customGrams}g`,
-        servingSize: `${customGrams}g`,
-        dbMatch: false,
-        nutritionSource: 'estimated',
-        nutritionConfidence: 0.3,
-        nutritionDetails: `Custom entry for "${customName}"`,
-      };
-    }
-
-    onSave(updatedFood);
-  };
-
-  const themedStyles = useThemedStyles((t) => ({
-    overlay: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.5)',
-      justifyContent: 'flex-end',
-    },
-    modal: {
-      backgroundColor: t.colors.surface,
-      borderTopLeftRadius: t.borderRadius.xl,
-      borderTopRightRadius: t.borderRadius.xl,
-      paddingHorizontal: t.layout.screenPaddingHorizontal,
-      paddingTop: t.spacing[4],
-      paddingBottom: t.spacing[6],
-      maxHeight: '85%',
-      ...t.shadows.xl,
-    },
-    handle: {
-      width: 40,
-      height: 4,
-      borderRadius: 2,
-      backgroundColor: t.colors.borderMedium,
-      alignSelf: 'center',
-      marginBottom: t.spacing[4],
-    },
-    title: {
-      ...t.typography.headlineSmall,
-      color: t.colors.textPrimary,
-      marginBottom: t.spacing[4],
-      textAlign: 'center',
-    },
-    formContainer: {
-      gap: t.spacing[3],
-    },
-    inputRow: {
-      flexDirection: 'row',
-      gap: t.spacing[3],
-    },
-    halfInput: {
-      flex: 1,
-    },
-    buttons: {
-      flexDirection: 'row',
-      gap: t.spacing[3],
-      marginTop: t.spacing[2],
-    },
-    button: {
-      flex: 1,
-    },
-    searchInput: {
-      marginBottom: t.spacing[3],
-    },
-    resultItem: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      padding: t.spacing[3],
-      backgroundColor: t.colors.surface,
-      borderRadius: t.borderRadius.md,
-      marginBottom: t.spacing[2],
-    },
-    resultSelected: {
-      backgroundColor: t.colors.primaryLight,
-      borderWidth: 2,
-      borderColor: t.colors.primary,
-    },
-    resultName: {
-      ...t.typography.titleMedium,
-      color: t.colors.textPrimary,
-    },
-    resultServing: {
-      ...t.typography.bodySmall,
-      color: t.colors.textTertiary,
-    },
-    gramsInput: {
-      marginTop: t.spacing[2],
-    },
-  }));
-
-  if (!visible || !food) return null;
-
-  return (
-    <View style={themedStyles.overlay}>
-      <View style={themedStyles.modal}>
-        <View style={themedStyles.handle} />
-        <Text style={themedStyles.title}>Correct Food</Text>
-
-        <ScrollView contentContainerStyle={themedStyles.formContainer} keyboardShouldPersistTaps="handled">
-          <Input
-            style={themedStyles.searchInput}
-            label="Search Food Database"
-            placeholder="Type to search (e.g., chicken, rice, roti)"
-            value={searchQuery}
-            onChangeText={handleSearch}
-            variant="outlined"
-          />
-
-          {searchResults.length > 0 && (
-            <View style={{ maxHeight: 300 }}>
-              {searchResults.map((entry) => (
-                <TouchableOpacity
-                  key={entry.name}
-                  onPress={() => handleSelectFood(entry)}
-                  style={[
-                    themedStyles.resultItem,
-                    selectedFood?.name === entry.name && themedStyles.resultSelected,
-                  ]}
-                >
-                  <View>
-                    <Text style={themedStyles.resultName}>{entry.name}</Text>
-                    <Text style={themedStyles.resultServing}>
-                      {entry.serving} · {entry.calories} cal
-                    </Text>
-                  </View>
-                  {selectedFood?.name === entry.name && (
-                    <MaterialCommunityIcons
-                      name="check-circle"
-                      size={24}
-                      color={theme.colors.primary}
-                    />
-                  )}
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-
-          <Input
-            label="Food Name"
-            placeholder="Food name"
-            value={customName}
-            onChangeText={setCustomName}
-            variant="outlined"
-          />
-
-          <Input
-            style={themedStyles.gramsInput}
-            label="Weight (grams)"
-            placeholder="e.g., 150"
-            value={String(customGrams)}
-            onChangeText={(t) => setCustomGrams(parseInt(t.replace(/[^0-9]/g, '')) || 0)}
-            keyboardType="number-pad"
-            variant="outlined"
-          />
-
-          <View style={themedStyles.buttons}>
-            <Button
-              variant="outline"
-              size="md"
-              onPress={onClose}
-              style={themedStyles.button}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              onPress={handleSave}
-              style={themedStyles.button}
-            >
-              Save Correction
-            </Button>
-          </View>
-        </ScrollView>
-      </View>
-    </View>
-  );
-};
-
 export default function CameraFlowScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ mealType?: string; pick?: string }>();
   const { addMeal } = useAppContext();
+  const insets = useSafeAreaInsets();
 
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<Camera | null>(null);
@@ -387,6 +121,10 @@ export default function CameraFlowScreen() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const analyzingRef = useRef(false);
+  // Incremented to cancel or invalidate an in-flight analysis so a stale
+  // result can never appear on a new photo or after the user cancels.
+  const analysisRunRef = useRef(0);
+  const [mealNote, setMealNote] = useState('');
   const [analysisResult, setAnalysisResult] = useState<FoodAnalysisResult | null>(null);
   const [editableFoods, setEditableFoods] = useState<EditableFoodItem[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -466,36 +204,56 @@ export default function CameraFlowScreen() {
   }, [params.pick]);
 
   const retakePicture = () => {
+    analysisRunRef.current += 1;
+    analyzingRef.current = false;
+    setIsAnalyzing(false);
     setPictureUri(null);
     setPictureBase64(null);
     setHasPicture(false);
     setAnalysisResult(null);
     setEditableFoods([]);
     setPortionModalIndex(null);
+    setShowCorrectionModal(null);
+    setMealNote('');
     setError(null);
   };
 
+  const cancelAnalysis = () => {
+    analysisRunRef.current += 1;
+    analyzingRef.current = false;
+    setIsAnalyzing(false);
+    setError('Analysis canceled. Try again, or use Manual Entry.');
+  };
+
+  // Ignore any analysis result that finishes after leaving the screen.
+  useEffect(() => () => { analysisRunRef.current += 1; }, []);
+
   const analyzeFood = async () => {
-    if (isAnalyzing || analyzingRef.current) return;
+    if (analyzingRef.current) return;
     if (!pictureBase64) {
       setError("Could not read the captured photo's data. Please retake the photo.");
       return;
     }
+    const runId = ++analysisRunRef.current;
     analyzingRef.current = true;
     setIsAnalyzing(true);
     setError(null);
     try {
       const result = await foodAnalysisService.analyzeFood(pictureBase64);
+      if (runId !== analysisRunRef.current) return; // canceled or replaced
       setAnalysisResult(result);
       if (result.foods.length > 0) {
         setEditableFoods(result.foods as EditableFoodItem[]);
       }
     } catch (err) {
+      if (runId !== analysisRunRef.current) return;
       console.error('Analysis failed', err);
       setError(err instanceof Error ? err.message : "Couldn't analyze this image. Please try again.");
     } finally {
-      analyzingRef.current = false;
-      setIsAnalyzing(false);
+      if (runId === analysisRunRef.current) {
+        analyzingRef.current = false;
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -566,6 +324,57 @@ export default function CameraFlowScreen() {
       return searchFoods(term);
     };
 
+    const confirmRemoveFood = (index: number) => {
+      const food = editableFoods[index];
+      if (!food) return;
+      confirmAction({
+        title: 'Remove item?',
+        message: `Remove "${food.name}" from this meal?`,
+        confirmText: 'Remove',
+        destructive: true,
+        onConfirm: () => {
+          setEditableFoods((prev) => prev.filter((_, i) => i !== index));
+          setPortionModalIndex(null);
+        },
+      });
+    };
+
+    // Add a missing food (for example cooking oil or a sauce). Stored as a
+    // custom item and immediately opened in the correction sheet.
+    const addMissingFood = () => {
+      const blank: EditableFoodItem = {
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: 'Custom item',
+        foodName: 'Custom item',
+        servingSize: '100g',
+        estimatedServing: '100g',
+        estimatedGrams: 100,
+        calories: 0,
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        per100g: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+        dbMatch: false,
+        confidence: 0.3,
+        nutritionSource: 'estimated',
+        nutritionConfidence: 0.3,
+        nutritionDetails: 'Custom entry',
+      };
+      const index = editableFoods.length;
+      setEditableFoods((prev) => [...prev, blank]);
+      setShowCorrectionModal({ index, food: blank });
+    };
+
+    const lowConfidence = useMemo(() => {
+      if (editableFoods.length === 0) return false;
+      const itemLow = editableFoods.some(
+        (f) => (typeof f.confidence === 'number' && f.confidence < 0.6) ||
+          (typeof f.nutritionConfidence === 'number' && f.nutritionConfidence < 0.6 && f.nutritionSource !== 'verified')
+      );
+      const overall = analysisResult?.recognitionResult?.confidence;
+      return itemLow || (typeof overall === 'number' && overall < 0.6);
+    }, [editableFoods, analysisResult]);
+
     const nutritionLookupError = useMemo(() => {
       const failed = editableFoods.filter((food) => food.nutritionSource === 'unavailable');
       if (failed.length === 0) return null;
@@ -574,38 +383,53 @@ export default function CameraFlowScreen() {
       return `Nutrition unavailable for ${names}. Please review ingredients or enter manually.`;
     }, [editableFoods]);
 
-  const addToDiary = () => {
+  const addToDiary = async () => {
       if (!analysisResult || editableFoods.length === 0 || isSaving) return;
-      setIsSaving(true);
       const foods = editableFoods;
       // Allow adding foods with verified, ingredient-based, or estimated nutrition
       // Only block if nutrition is truly unavailable
       if (foods.some((food) => food.nutritionSource === 'unavailable')) {
-        setIsSaving(false);
-        setError('Some items have unavailable nutrition. Please review or enter manually.');
+        setError('Some items have unavailable nutrition. Tap "This is wrong" to fix them first.');
         return;
       }
+      setIsSaving(true);
+      setError(null);
       const date = getTodayISO();
-      const meals: MealEntry[] = foods.map((food: EditableFoodItem) => ({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        foodName: food.foodName || food.name,
-        serving: `${food.estimatedGrams}g`,
-        calories: food.calories,
-        protein: food.protein,
-        carbs: food.carbs,
-        fat: food.fat,
-        mealType,
-        date,
-        source: 'analysis',
-      }));
-      meals.forEach((meal) => addMeal(meal));
-      setPictureUri(null);
-      setPictureBase64(null);
-      setHasPicture(false);
-      setAnalysisResult(null);
-      setEditableFoods([]);
-      setPortionModalIndex(null);
-      router.back();
+      const note = mealNote.trim().slice(0, 300);
+      try {
+        // Save one item at a time so each write reads the latest list, and
+        // wait for real persistence before leaving the screen.
+        for (let i = 0; i < foods.length; i++) {
+          const food = foods[i];
+          const meal: MealEntry = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
+            foodName: food.foodName || food.name,
+            serving: `${food.estimatedGrams}g`,
+            calories: food.calories,
+            protein: food.protein,
+            carbs: food.carbs,
+            fat: food.fat,
+            mealType,
+            date,
+            source: 'analysis',
+            ...(i === 0 && note ? { notes: note } : {}),
+          };
+          await addMeal(meal);
+        }
+        setPictureUri(null);
+        setPictureBase64(null);
+        setHasPicture(false);
+        setAnalysisResult(null);
+        setEditableFoods([]);
+        setPortionModalIndex(null);
+        setMealNote('');
+        router.back();
+      } catch (e: any) {
+        // Keep the photo, edits and note so the user can retry.
+        setError(e?.message || 'Could not save to your diary. Please try again.');
+      } finally {
+        setIsSaving(false);
+      }
     };
 
   const handlePermissionChange = () => {
@@ -710,9 +534,20 @@ export default function CameraFlowScreen() {
         <View style={[styles.analyzingOverlay, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
           <ActivityIndicator size="large" color={theme.colors.primary} />
           <Text style={[styles.analyzingText, { color: theme.colors.textPrimary }]}>
-            Analyzing your food...
+            Analyzing your food…
+          </Text>
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 13, marginTop: 6, textAlign: 'center', paddingHorizontal: 32 }}>
+            This usually takes 20–60 seconds. You can cancel at any time.
           </Text>
         </View>
+        <TouchableOpacity
+          onPress={cancelAnalysis}
+          style={[styles.cancelAnalysis, { bottom: 28 + insets.bottom }]}
+          accessibilityRole="button"
+          accessibilityLabel="Cancel analysis"
+        >
+          <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>Cancel</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -732,7 +567,7 @@ export default function CameraFlowScreen() {
         {pictureUri && (
           <Image source={{ uri: pictureUri }} style={styles.previewImage} resizeMode="contain" />
         )}
-        <View style={styles.captureButtons}>
+        <View style={[styles.captureButtons, { paddingBottom: 20 + insets.bottom }]}>
           <View style={[styles.banner, { backgroundColor: theme.colors.errorLight, marginBottom: 12 }]}>
             <View style={styles.bannerRow}>
               <MaterialCommunityIcons
@@ -750,6 +585,13 @@ export default function CameraFlowScreen() {
           <Button variant="primary" onPress={retakePicture} style={{ width: '100%' }}>
             Retake Photo
           </Button>
+          <Button
+            variant="outline"
+            onPress={() => router.replace(`/add-food/manual-entry?mealType=${mealType}` as any)}
+            style={{ width: '100%', marginTop: 10 }}
+          >
+            Enter Manually Instead
+          </Button>
         </View>
       </View>
     );
@@ -764,7 +606,7 @@ export default function CameraFlowScreen() {
         {pictureUri && (
           <Image source={{ uri: pictureUri }} style={styles.previewImage} resizeMode="contain" />
         )}
-        <View style={styles.captureButtons}>
+        <View style={[styles.captureButtons, { paddingBottom: 20 + insets.bottom }]}>
           {error && (
             <View style={[styles.banner, { backgroundColor: theme.colors.errorLight, marginBottom: 12 }]}>
               <Text style={{ color: theme.colors.error }}>{error}</Text>
@@ -775,9 +617,17 @@ export default function CameraFlowScreen() {
               Retake
             </Button>
             <Button variant="primary" onPress={analyzeFood} style={{ flex: 1 }}>
-              Analyze Food
+              {error ? 'Try Again' : 'Analyze Food'}
             </Button>
           </View>
+          <Button
+            variant="ghost"
+            onPress={() => router.replace(`/add-food/manual-entry?mealType=${mealType}` as any)}
+            style={{ marginTop: 8 }}
+            fullWidth
+          >
+            Skip Analysis — Enter Manually
+          </Button>
         </View>
       </View>
     );
@@ -787,14 +637,19 @@ export default function CameraFlowScreen() {
   // Analysis result
   // ---------------------------------------------------------------------------
   return (
-    <ScrollView style={{ backgroundColor: theme.colors.background, flex: 1 }}>
-      <SafeAreaView style={{ flex: 1 }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }} edges={['top', 'bottom', 'left', 'right']}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.background }}
+        contentContainerStyle={{ paddingBottom: 24 }}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.detailHeader}>
-          <TouchableOpacity onPress={retakePicture} accessibilityLabel="Close">
+          <TouchableOpacity onPress={retakePicture} style={styles.headerIconButton} accessibilityRole="button" accessibilityLabel="Close and retake">
             <MaterialCommunityIcons name="close" size={24} color={theme.colors.textSecondary} />
           </TouchableOpacity>
           <Text style={[styles.detailTitle, { color: theme.colors.textPrimary }]}>Estimated Nutrition</Text>
-          <View style={{ width: 24 }} />
+          <View style={styles.headerIconButton} />
         </View>
 
         {pictureUri && (
@@ -822,6 +677,23 @@ export default function CameraFlowScreen() {
             <View style={[styles.banner, { backgroundColor: theme.colors.errorLight, marginTop: 0, marginBottom: 12 }]}>
               <Text style={{ color: theme.colors.error }}>{error}</Text>
             </View>
+          )}
+
+          {lowConfidence && (
+            <View style={[styles.banner, { backgroundColor: theme.colors.warningLight, marginTop: 0, marginBottom: 12 }]}>
+              <View style={styles.bannerRow}>
+                <MaterialCommunityIcons name="help-circle-outline" size={20} color={theme.colors.warning} style={{ marginRight: 8 }} />
+                <Text style={[styles.bannerText, { color: theme.colors.textPrimary, flex: 1 }]}>
+                  Low confidence: this photo is hard to read. A photo cannot show exact weight, cooking oil, or hidden ingredients. Check each item and adjust the portion before saving.
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {editableFoods.length === 0 && (
+            <Text style={[styles.confidenceText, { color: theme.colors.textSecondary, fontSize: 14, marginBottom: 12 }]}>
+              No foods left in this meal. Add a missing food below, or cancel and retake the photo.
+            </Text>
           )}
 
           {editableFoods.map((food, idx) => (
@@ -891,7 +763,17 @@ export default function CameraFlowScreen() {
                               </Text>
                             )}
                           </View>
-                          <Text style={[styles.foodCals, { color: theme.colors.primary }]}>{food.calories} kcal</Text>
+                          <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                            <Text style={[styles.foodCals, { color: theme.colors.primary }]}>{food.calories} kcal</Text>
+                            <TouchableOpacity
+                              onPress={() => confirmRemoveFood(idx)}
+                              style={styles.removeBtn}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Remove ${food.name} from this meal`}
+                            >
+                              <MaterialCommunityIcons name="trash-can-outline" size={20} color={theme.colors.error} />
+                            </TouchableOpacity>
+                          </View>
                         </View>
                         <View style={styles.macroGrid}>
                           <Macro label="Protein" value={`${food.protein}g`} />
@@ -919,6 +801,17 @@ export default function CameraFlowScreen() {
                       </Card>
                     ))}
 
+          <Button
+            variant="outline"
+            size="md"
+            onPress={addMissingFood}
+            leftIcon={<MaterialCommunityIcons name="plus" size={18} color={theme.colors.primary} />}
+            style={{ marginBottom: 12 }}
+            fullWidth
+          >
+            Add Missing Food
+          </Button>
+
           <Divider style={{ marginVertical: 12 }} />
 
           <Card variant="filled" padding="md" style={{ marginBottom: 16 }}>
@@ -932,6 +825,18 @@ export default function CameraFlowScreen() {
               <Macro label="Fat" value={`${editableTotals.fat}g`} />
             </View>
           </Card>
+
+          <Input
+            label="Meal note (optional)"
+            placeholder="e.g. restaurant meal, extra oil, ate half"
+            value={mealNote}
+            onChangeText={setMealNote}
+            multiline
+            maxLength={300}
+            inputStyle={{ minHeight: 76, textAlignVertical: 'top' }}
+            variant="outlined"
+            style={{ marginBottom: 14 }}
+          />
 
           <Text style={[styles.sectionLabel, { color: theme.colors.textSecondary, marginBottom: 8 }]}>Add to</Text>
           <SegmentedControl
@@ -961,14 +866,20 @@ export default function CameraFlowScreen() {
             </Button>
           </View>
         </View>
-      </SafeAreaView>
+      </ScrollView>
 
       {/* Portion editor */}
-      {portionModalIndex !== null && editableFoods[portionModalIndex] && (
-        <View style={[styles.modalBackdrop, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
+      <Modal
+        visible={portionModalIndex !== null && !!editableFoods[portionModalIndex]}
+        transparent
+        animationType={Platform.OS === 'web' ? 'none' : 'fade'}
+        onRequestClose={() => setPortionModalIndex(null)}
+      >
+        <KeyboardAvoidingView style={[styles.modalBackdrop, { backgroundColor: 'rgba(0,0,0,0.5)' }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={[styles.modalCard, { backgroundColor: theme.colors.surface }]}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <Text style={[styles.foodName, { color: theme.colors.textPrimary }]}>
-              {editableFoods[portionModalIndex].name}
+              {portionModalIndex !== null ? editableFoods[portionModalIndex]?.name : ''}
             </Text>
             <Text style={[styles.servingInfo, { color: theme.colors.textSecondary }]}>
               Adjust the portion in grams. Macros recalculate automatically.
@@ -1007,6 +918,26 @@ export default function CameraFlowScreen() {
               ))}
             </View>
 
+            <View style={styles.stepperRow}>
+              {[-50, -10, 10, 50].map((delta) => (
+                <TouchableOpacity
+                  key={delta}
+                  style={[styles.stepperBtn, { backgroundColor: theme.colors.surfaceHover }]}
+                  onPress={() => {
+                    const current = parseInt(portionInput, 10) || editableFoods[portionModalIndex!].estimatedGrams;
+                    const next = Math.max(1, Math.min(5000, current + delta));
+                    setPortionInput(String(next));
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${delta > 0 ? 'Add' : 'Subtract'} ${Math.abs(delta)} grams`}
+                >
+                  <Text style={{ color: theme.colors.textPrimary, fontSize: 14, fontWeight: '700' }}>
+                    {delta > 0 ? `+${delta}g` : `${delta}g`}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
             <View style={styles.portionInputRow}>
               <TextInput
                 style={[styles.portionInput, { color: theme.colors.textPrimary, borderColor: theme.colors.borderLight }]}
@@ -1014,6 +945,7 @@ export default function CameraFlowScreen() {
                 onChangeText={(t) => setPortionInput(t.replace(/[^0-9]/g, ''))}
                 keyboardType="number-pad"
                 maxLength={4}
+                accessibilityLabel="Portion in grams"
               />
               <Text style={[styles.portionUnit, { color: theme.colors.textSecondary }]}>grams</Text>
             </View>
@@ -1021,7 +953,7 @@ export default function CameraFlowScreen() {
             {/* Live preview of recalculated macros */}
                         {(() => {
                           const grams = parseInt(portionInput, 10) || 0;
-                          const item = editableFoods[portionModalIndex];
+                          const item = portionModalIndex !== null ? editableFoods[portionModalIndex] : undefined;
                           // Allow preview for verified, ingredient-based, and estimated nutrition
                           if (!item || item.nutritionSource === 'unavailable' || grams <= 0) return null;
                           const preview = recalculateForGrams(item, grams);
@@ -1047,10 +979,19 @@ export default function CameraFlowScreen() {
                 Apply
               </Button>
             </View>
+            </ScrollView>
           </View>
-        </View>
-      )}
-    </ScrollView>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <CorrectionModal
+        visible={!!showCorrectionModal}
+        food={showCorrectionModal?.food ?? null}
+        onClose={closeCorrectionModal}
+        onSave={applyCorrection}
+        onSearch={searchFood}
+      />
+    </SafeAreaView>
   );
 }
 
@@ -1069,7 +1010,39 @@ const styles = StyleSheet.create({
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   helpText: { color: '#fff', marginTop: 12, fontSize: 14 },
   overlay: { flex: 1 },
-  closeButton: { position: 'absolute', top: 16, left: 16, zIndex: 10, padding: 8 },
+  closeButton: {
+    position: 'absolute',
+    top: 16,
+    left: 16,
+    zIndex: 10,
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 24,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  headerIconButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24 },
+  cancelAnalysis: {
+    position: 'absolute',
+    alignSelf: 'center',
+    paddingHorizontal: 28,
+    height: 48,
+    justifyContent: 'center',
+    borderRadius: 24,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.7)',
+    backgroundColor: 'rgba(0,0,0,0.45)',
+  },
+  removeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
+  stepperRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  stepperBtn: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+  },
   banner: { marginHorizontal: 16, marginTop: 56, padding: 10, borderRadius: 8 },
   controlBar: {
     position: 'absolute',
@@ -1142,9 +1115,13 @@ const styles = StyleSheet.create({
   },
   presetsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   presetChip: {
+    minHeight: 44,
+    minWidth: 60,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 10,
     borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   portionInputRow: {
     flexDirection: 'row',
@@ -1156,9 +1133,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 10,
     fontSize: 16,
-    width: 100,
+    width: 110,
+    minHeight: 48,
     textAlign: 'center',
   },
   portionUnit: { fontSize: 14 },

@@ -307,33 +307,67 @@ export const foods = FOOD_DATABASE;
 // ---------------------------------------------------------------------------
 // Search: deterministic fuzzy match against every keyword + name token
 // ---------------------------------------------------------------------------
+/** Levenshtein distance for short typo tolerance in food search. */
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      dp[j] = Math.min(
+        dp[j] + 1,
+        dp[j - 1] + 1,
+        prev + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+/** Relevance score for one food against a lowercase query. 0 = no match. */
+function scoreFood(food: FoodDBEntry, term: string): number {
+  const name = food.name.toLowerCase();
+  const keywords = food.keywords.map((k) => k.toLowerCase());
+  if (name === term) return 120;
+  if (keywords.some((k) => k === term)) return 110;
+  if (name.startsWith(term)) return 100;
+  const nameWords = name.split(/\s+/);
+  if (nameWords.some((w) => w === term)) return 95;
+  if (name.includes(term)) return 85;
+  if (keywords.some((k) => k.startsWith(term))) return 80;
+  if (keywords.some((k) => k.split(/\s+/).some((w) => w === term))) return 75;
+  if (keywords.some((k) => k.includes(term))) return 65;
+  const tokens = (name + ' ' + keywords.join(' ')).split(/\s+/);
+  if (tokens.some((t) => t.startsWith(term))) return 55;
+  if (tokens.some((t) => t.includes(term))) return 40;
+  // Typo tolerance: "chiken" -> "chicken", "biryni" -> "biryani".
+  if (term.length >= 4) {
+    const maxDist = term.length >= 6 ? 2 : 1;
+    if (tokens.some((t) => t.length >= 4 && Math.abs(t.length - term.length) <= maxDist && editDistance(t, term) <= maxDist)) {
+      return 25;
+    }
+  }
+  return 0;
+}
+
 export function searchFoods(query: string): typeof FOOD_DATABASE {
   if (!query || query.trim().length === 0) return [];
 
-  const term = query.toLowerCase().trim();
-  const matched = new Set<typeof FOOD_DATABASE[number]>();
-
-  for (const food of FOOD_DATABASE) {
-    // Check name
-    if (food.name.toLowerCase().includes(term)) {
-      matched.add(food);
-      continue;
-    }
-    // Check keywords
-    for (const kw of food.keywords) {
-      if (kw.toLowerCase().includes(term)) {
-        matched.add(food);
-        break;
-      }
-    }
-    // Token-level partial match (e.g. "chik" -> "chicken breast")
-    const tokens = (food.name + ' ' + food.keywords.join(' ')).toLowerCase().split(/\s+/);
-    if (tokens.some((t) => t.includes(term))) {
-      matched.add(food);
-    }
-  }
-
-  return Array.from(matched);
+  const term = query.toLowerCase().trim().replace(/\s+/g, ' ');
+  const ranked: { food: FoodDBEntry; score: number; index: number }[] = [];
+  FOOD_DATABASE.forEach((food, index) => {
+    const score = scoreFood(food, term);
+    if (score > 0) ranked.push({ food, score, index });
+  });
+  // Highest relevance first; keep database order for ties.
+  ranked.sort((a, b) => b.score - a.score || a.index - b.index);
+  return ranked.map((r) => r.food);
 }
 
 // ---------------------------------------------------------------------------

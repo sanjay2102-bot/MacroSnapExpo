@@ -1,7 +1,7 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemedStyles, useThemeTokens } from '@/theme';
 
 /**
@@ -11,10 +11,13 @@ import { useThemedStyles, useThemeTokens } from '@/theme';
  */
 export default function TabsLayout() {
   const theme = useThemeTokens();
+  const insets = useSafeAreaInsets();
   const themedStyles = useThemedStyles((t) => ({
     tabBar: {
-      height: Platform.OS === 'android' ? 64 : 62,
-      paddingBottom: Platform.OS === 'android' ? 10 : 8,
+      // 56dp content area + the device's bottom safe area (home indicator
+      // or Android gesture bar). Avoids labels sitting on the system bar.
+      height: 58 + insets.bottom,
+      paddingBottom: Math.max(insets.bottom, 6),
       paddingTop: 6,
       borderTopWidth: 1,
       borderTopColor: t.colors.borderLight,
@@ -23,7 +26,7 @@ export default function TabsLayout() {
       shadowOpacity: 0,
     },
     tabLabel: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: '700' as const,
       marginTop: 2,
     },
@@ -34,10 +37,12 @@ export default function TabsLayout() {
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: theme.colors.primary,
-        tabBarInactiveTintColor: theme.colors.textTertiary,
+        tabBarInactiveTintColor: theme.colors.textSecondary,
         tabBarStyle: themedStyles.tabBar,
         tabBarLabelStyle: themedStyles.tabLabel,
         tabBarShowLabel: true,
+        tabBarHideOnKeyboard: true,
+        tabBarItemStyle: { minHeight: 48 },
       }}
     >
       <Tabs.Screen
@@ -62,10 +67,10 @@ export default function TabsLayout() {
           ),
         }}
       />
-      {/* Hide nested add-food routes from the tab bar */}
-      <Tabs.Screen name="add-food/camera" options={{ href: null }} />
-      <Tabs.Screen name="add-food/search-food" options={{ href: null }} />
-      <Tabs.Screen name="add-food/manual-entry" options={{ href: null }} />
+      {/* Nested Add Food screens are full-screen routes with their own Back button */}
+      <Tabs.Screen name="add-food/camera" options={{ href: null, tabBarStyle: { display: 'none' } }} />
+      <Tabs.Screen name="add-food/search-food" options={{ href: null, tabBarStyle: { display: 'none' } }} />
+      <Tabs.Screen name="add-food/manual-entry" options={{ href: null, tabBarStyle: { display: 'none' } }} />
     </Tabs>
   );
 }

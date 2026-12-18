@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, ScrollView, KeyboardAvoidingView, Platform, Switch, Alert } from 'react-native';
+import { View, Text, ScrollView, KeyboardAvoidingView, Platform, Switch } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Picker } from '@react-native-picker/picker';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -12,6 +12,7 @@ import { Card } from '@/components/ui/Card';
 import { Divider } from '@/components/ui/Divider';
 import { ActivityLevel, GoalType } from '@/models';
 import { calculateDailyCalories, calculateMacroTargets, getTodayISO } from '@/utils/nutrition';
+import { confirmAction, notify } from '@/utils/confirm';
 
 const ACTIVITY_OPTIONS: { label: string; value: ActivityLevel }[] = [
   { label: 'Sedentary', value: ActivityLevel.SEDENTARY },
@@ -52,6 +53,8 @@ export default function ProfileScreen() {
   const [logWeight, setLogWeight] = useState<string>((state.userProfile?.weight ?? '').toString());
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [weightSaving, setWeightSaving] = useState(false);
 
   // Account fields
   const [displayName, setDisplayName] = useState(user?.name || '');
@@ -124,7 +127,8 @@ export default function ProfileScreen() {
 
   const macros = estimatedCalories ? calculateMacroTargets(estimatedCalories) : null;
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
+    if (profileSaving) return;
     const a = parseInt(age, 10);
     const h = parseFloat(height);
     const w = parseFloat(weight);
@@ -144,46 +148,64 @@ export default function ProfileScreen() {
       return;
     }
     setError(null);
-
-    const tw = parseFloat(targetWeight);
-    setUserProfile({
-      ...state.userProfile,
-      age: a,
-      sex,
-      height: h,
-      weight: w,
-      targetWeight: isNaN(tw) || tw <= 0 ? undefined : tw,
-      activityLevel: activity,
-      goal,
-      dailyCalories: estimatedCalories ?? state.userProfile?.dailyCalories,
-      dailyProtein: macros?.protein,
-      dailyCarbs: macros?.carbs,
-      dailyFat: macros?.fat,
-    });
-    if (estimatedCalories && macros) {
-      setDailyGoal({
-        id: getTodayISO(),
-        calories: estimatedCalories,
-        protein: macros.protein,
-        carbs: macros.carbs,
-        fat: macros.fat,
-        date: getTodayISO(),
+    setSaved(null);
+    setProfileSaving(true);
+    const today = getTodayISO();
+    try {
+      const tw = parseFloat(targetWeight);
+      // Wait for storage confirmation before showing "Profile saved."
+      await setUserProfile({
+        ...state.userProfile,
+        age: a,
+        sex,
+        height: h,
+        weight: w,
+        targetWeight: isNaN(tw) || tw <= 0 ? undefined : tw,
+        activityLevel: activity,
+        goal,
+        dailyCalories: estimatedCalories ?? state.userProfile?.dailyCalories,
+        dailyProtein: macros?.protein,
+        dailyCarbs: macros?.carbs,
+        dailyFat: macros?.fat,
       });
+      if (estimatedCalories && macros) {
+        await setDailyGoal({
+          id: today,
+          calories: estimatedCalories,
+          protein: macros.protein,
+          carbs: macros.carbs,
+          fat: macros.fat,
+          date: today,
+        });
+      }
+      setSaved('Profile saved.');
+    } catch (e: any) {
+      setError(e?.message || 'Could not save your profile. Please try again.');
+    } finally {
+      setProfileSaving(false);
     }
-    setSaved('Profile saved.');
   };
 
-  const handleLogWeight = () => {
+  const handleLogWeight = async () => {
+    if (weightSaving) return;
     const w = parseFloat(logWeight);
     if (isNaN(w) || w < 20 || w > 500) {
       setError('Enter a weight between 20 and 500 kg.');
       return;
     }
     setError(null);
+    setSaved(null);
+    setWeightSaving(true);
     const today = getTodayISO();
-    addWeight({ id: `${today}-${Math.random().toString(36).slice(2, 6)}`, weight: w, date: today });
-    setSaved('Weight logged for today.');
-    setLogWeight(w.toString());
+    try {
+      await addWeight({ id: `${today}-${Math.random().toString(36).slice(2, 6)}`, weight: w, date: today });
+      setSaved('Weight logged for today.');
+      setLogWeight(w.toString());
+    } catch (e: any) {
+      setError(e?.message || 'Could not save your weight. Please try again.');
+    } finally {
+      setWeightSaving(false);
+    }
   };
 
   const handleSaveName = async () => {
@@ -221,42 +243,37 @@ export default function ProfileScreen() {
   };
 
   const handleSignOut = () => {
-    Alert.alert('Sign out?', 'Your diary stays on this device and will be here when you sign back in.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Sign Out',
-        onPress: async () => {
-          await logout();
-          router.replace('/(auth)/sign-in');
-        },
+    confirmAction({
+      title: 'Sign out?',
+      message: 'Your diary stays on this device and will be here when you sign back in.',
+      confirmText: 'Sign Out',
+      onConfirm: async () => {
+        await logout();
+        router.replace('/(auth)/sign-in');
       },
-    ]);
+    });
   };
 
   const handleDeleteAccount = () => {
-    Alert.alert(
-      'Delete account?',
-      'This permanently deletes your account and all local profile, diary and weight data. This cannot be undone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteAccount();
-              router.replace('/(onboarding)/welcome');
-            } catch (e: any) {
-              Alert.alert('Delete failed', e?.message || 'Could not delete account. Try again.');
-            }
-          },
-        },
-      ]
-    );
+    confirmAction({
+      title: 'Delete account?',
+      message:
+        'This permanently deletes your account and all local profile, diary and weight data. This cannot be undone.',
+      confirmText: 'Delete',
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await deleteAccount();
+          router.replace('/(onboarding)/welcome');
+        } catch (e: any) {
+          notify('Delete failed', e?.message || 'Could not delete account. Try again.');
+        }
+      },
+    });
   };
 
   return (
-    <SafeAreaView style={themedStyles.container}>
+    <SafeAreaView style={themedStyles.container} edges={['top', 'left', 'right']}>
       <View style={themedStyles.header}>
         <Button variant="ghost" size="sm" onPress={() => router.back()} leftIcon={<Text>‹</Text>}>
           Back
@@ -393,7 +410,14 @@ export default function ProfileScreen() {
           <Card variant="outlined" padding="md">
             <Text style={themedStyles.sectionTitle}>Log Weight</Text>
             <Input label="Today's weight (kg)" keyboardType="numeric" value={logWeight} onChangeText={setLogWeight} variant="outlined" style={{ marginTop: 12 }} />
-            <Button variant="secondary" onPress={handleLogWeight} fullWidth style={{ marginTop: 12 }}>
+            <Button
+              variant="secondary"
+              onPress={handleLogWeight}
+              loading={weightSaving}
+              disabled={weightSaving}
+              fullWidth
+              style={{ marginTop: 12 }}
+            >
               Log Weight for Today
             </Button>
           </Card>
@@ -421,7 +445,13 @@ export default function ProfileScreen() {
             </View>
           )}
 
-          <Button variant="primary" onPress={handleSaveProfile} fullWidth>
+          <Button
+            variant="primary"
+            onPress={handleSaveProfile}
+            loading={profileSaving}
+            disabled={profileSaving}
+            fullWidth
+          >
             Save Profile
           </Button>
 

@@ -146,20 +146,22 @@ function appReducer(state: AppState, action: AppAction): AppState {
 export interface AppContextValue {
   state: AppState;
   dispatch: React.Dispatch<AppAction>;
-  setUserProfile: (profile: UserProfile) => void;
-  setDailyGoal: (goal: DailyGoal) => void;
-  addMeal: (meal: MealEntry) => void;
-  setMeals: (meals: MealEntry[]) => void;
-  removeMeal: (id: string) => void;
-  updateMeal: (meal: MealEntry) => void;
-  addWeight: (entry: WeightEntry) => void;
-  setWeights: (entries: WeightEntry[]) => void;
-  addExercise: (entry: ExerciseEntry) => void;
-  removeExercise: (id: string) => void;
-  toggleFavorite: (foodName: string) => void;
+  // Mutations return a promise that resolves only after the change is written
+  // to storage. UI can await them before showing "Saved".
+  setUserProfile: (profile: UserProfile) => Promise<void>;
+  setDailyGoal: (goal: DailyGoal) => Promise<void>;
+  addMeal: (meal: MealEntry) => Promise<void>;
+  setMeals: (meals: MealEntry[]) => Promise<void>;
+  removeMeal: (id: string) => Promise<void>;
+  updateMeal: (meal: MealEntry) => Promise<void>;
+  addWeight: (entry: WeightEntry) => Promise<void>;
+  setWeights: (entries: WeightEntry[]) => Promise<void>;
+  addExercise: (entry: ExerciseEntry) => Promise<void>;
+  removeExercise: (id: string) => Promise<void>;
+  toggleFavorite: (foodName: string) => Promise<void>;
   setLoading: (loading: boolean) => void;
-  reset: () => void;
-  recomputeGoalFromProfile: () => void;
+  reset: () => Promise<void>;
+  recomputeGoalFromProfile: () => Promise<void>;
   // Session
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -203,6 +205,8 @@ async function saveUserValue(userId: string, key: UserDataKey, data: unknown): P
     await AsyncStorage.setItem(userKey(userId, key), JSON.stringify(data));
   } catch (e) {
     console.error(`Failed to save ${key}`, e);
+    // Rethrow so callers never show "Saved" when the write failed.
+    throw new Error('Could not save to this device. Storage may be full. Please try again.');
   }
 }
 
@@ -282,10 +286,36 @@ export async function resetPassword(email: string, code: string, newPassword: st
   return data.message || 'Password reset.';
 }
 
+type PersistedData = {
+  userProfile: UserProfile | null;
+  dailyGoal: DailyGoal | null;
+  meals: MealEntry[];
+  weightProgress: WeightEntry[];
+  exercises: ExerciseEntry[];
+  favorites: string[];
+};
+
 export const AppProvider = ({ children }: { children: React.ReactNode }) => {
   const [state, dispatch] = useReducer(appReducer, initialState);
   // Latest user id, so async auth handlers can use it without stale closures.
   const currentUserIdRef = useRef<string | null>(null);
+  // Source of truth for synchronous mutations. Updated only AFTER a write
+  // succeeds, so two quick saves cannot overwrite each other and a failed
+  // write leaves both storage and screen unchanged.
+  const dataRef = useRef<PersistedData>({
+    userProfile: null,
+    dailyGoal: null,
+    meals: [],
+    weightProgress: [],
+    exercises: [],
+    favorites: [],
+  });
+
+  const persistField = useCallback(async (key: UserDataKey, data: unknown) => {
+    const userId = currentUserIdRef.current;
+    if (!userId) return; // no session yet (pre-onboarding); nothing to save under
+    await saveUserValue(userId, key, data);
+  }, []);
 
   // Load session + user data on mount
   useEffect(() => {
@@ -316,6 +346,14 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
           dispatch({ type: 'SET_CURRENT_USER', payload: user });
           const data = await loadAllUserData(user.id);
           if (!alive) return;
+          dataRef.current = {
+            userProfile: data.profile ?? null,
+            dailyGoal: data.dailyGoal ?? null,
+            meals: data.meals ?? [],
+            weightProgress: data.weights ?? [],
+            exercises: data.exercises ?? [],
+            favorites: data.favorites ?? [],
+          };
           if (data.profile) dispatch({ type: 'SET_USER_PROFILE', payload: data.profile });
           if (data.dailyGoal) dispatch({ type: 'SET_DAILY_GOAL', payload: data.dailyGoal });
           if (data.meals) dispatch({ type: 'SET_MEALS', payload: data.meals });
@@ -345,13 +383,13 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     const userId = state.currentUser.id;
     const timeoutId = setTimeout(() => {
       void Promise.all([
-        saveUserValue(userId, 'profile', state.userProfile),
-        saveUserValue(userId, 'dailyGoal', state.dailyGoal),
-        saveUserValue(userId, 'meals', state.meals),
-        saveUserValue(userId, 'weightProgress', state.weightProgress),
-        saveUserValue(userId, 'exercises', state.exercises),
-        saveUserValue(userId, 'favorites', state.favorites),
-      ]);
+        saveUserValue(userId, 'profile', dataRef.current.userProfile),
+        saveUserValue(userId, 'dailyGoal', dataRef.current.dailyGoal),
+        saveUserValue(userId, 'meals', dataRef.current.meals),
+        saveUserValue(userId, 'weightProgress', dataRef.current.weightProgress),
+        saveUserValue(userId, 'exercises', dataRef.current.exercises),
+        saveUserValue(userId, 'favorites', dataRef.current.favorites),
+      ]).catch((e) => console.error('Background save failed', e));
     }, 400);
     return () => clearTimeout(timeoutId);
   }, [
@@ -366,75 +404,130 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
   ]);
 
   // Action creators ------------------------------------------------------------
-  const setUserProfile = useCallback((profile: UserProfile) => {
+  // Pattern: write to storage FIRST, then update ref + reducer. If the write
+  // fails, the error bubbles to the caller and nothing changes on screen.
+  const setUserProfile = useCallback(async (profile: UserProfile) => {
+    await persistField('profile', profile);
+    dataRef.current = { ...dataRef.current, userProfile: profile };
     dispatch({ type: 'SET_USER_PROFILE', payload: profile });
-  }, []);
+  }, [persistField]);
 
-  const setDailyGoal = useCallback((goal: DailyGoal) => {
+  const setDailyGoal = useCallback(async (goal: DailyGoal) => {
+    await persistField('dailyGoal', goal);
+    dataRef.current = { ...dataRef.current, dailyGoal: goal };
     dispatch({ type: 'SET_DAILY_GOAL', payload: goal });
-  }, []);
+  }, [persistField]);
 
-  const addMeal = useCallback((meal: MealEntry) => {
+  const addMeal = useCallback(async (meal: MealEntry) => {
+    if (dataRef.current.meals.some((m) => m.id === meal.id)) return; // duplicate tap
+    const meals = [...dataRef.current.meals, meal];
+    await persistField('meals', meals);
+    dataRef.current = { ...dataRef.current, meals };
     dispatch({ type: 'ADD_MEAL', payload: meal });
-  }, []);
+  }, [persistField]);
 
-  const setMeals = useCallback((meals: MealEntry[]) => {
+  const setMeals = useCallback(async (meals: MealEntry[]) => {
+    await persistField('meals', meals);
+    dataRef.current = { ...dataRef.current, meals };
     dispatch({ type: 'SET_MEALS', payload: meals });
-  }, []);
+  }, [persistField]);
 
-  const removeMeal = useCallback((id: string) => {
+  const removeMeal = useCallback(async (id: string) => {
+    const meals = dataRef.current.meals.filter((m) => m.id !== id);
+    await persistField('meals', meals);
+    dataRef.current = { ...dataRef.current, meals };
     dispatch({ type: 'REMOVE_MEAL', payload: id });
-  }, []);
+  }, [persistField]);
 
-  const updateMeal = useCallback((meal: MealEntry) => {
+  const updateMeal = useCallback(async (meal: MealEntry) => {
+    const meals = dataRef.current.meals.map((m) => (m.id === meal.id ? meal : m));
+    await persistField('meals', meals);
+    dataRef.current = { ...dataRef.current, meals };
     dispatch({ type: 'UPDATE_MEAL', payload: meal });
-  }, []);
+  }, [persistField]);
 
-  const addWeight = useCallback((entry: WeightEntry) => {
+  const addWeight = useCallback(async (entry: WeightEntry) => {
+    const weightProgress = [
+      ...dataRef.current.weightProgress.filter((w) => w.date !== entry.date),
+      entry,
+    ];
+    await persistField('weightProgress', weightProgress);
+    dataRef.current = { ...dataRef.current, weightProgress };
     dispatch({ type: 'ADD_WEIGHT', payload: entry });
-  }, []);
+  }, [persistField]);
 
-  const setWeights = useCallback((entries: WeightEntry[]) => {
+  const setWeights = useCallback(async (entries: WeightEntry[]) => {
+    await persistField('weightProgress', entries);
+    dataRef.current = { ...dataRef.current, weightProgress: entries };
     dispatch({ type: 'SET_WEIGHTS', payload: entries });
-  }, []);
+  }, [persistField]);
 
-  const addExercise = useCallback((entry: ExerciseEntry) => {
+  const addExercise = useCallback(async (entry: ExerciseEntry) => {
+    const exercises = [...dataRef.current.exercises, entry];
+    await persistField('exercises', exercises);
+    dataRef.current = { ...dataRef.current, exercises };
     dispatch({ type: 'ADD_EXERCISE', payload: entry });
-  }, []);
+  }, [persistField]);
 
-  const removeExercise = useCallback((id: string) => {
+  const removeExercise = useCallback(async (id: string) => {
+    const exercises = dataRef.current.exercises.filter((e) => e.id !== id);
+    await persistField('exercises', exercises);
+    dataRef.current = { ...dataRef.current, exercises };
     dispatch({ type: 'REMOVE_EXERCISE', payload: id });
-  }, []);
+  }, [persistField]);
 
-  const toggleFavorite = useCallback((foodName: string) => {
+  const toggleFavorite = useCallback(async (foodName: string) => {
+    const favorites = dataRef.current.favorites.includes(foodName)
+      ? dataRef.current.favorites.filter((f) => f !== foodName)
+      : [...dataRef.current.favorites, foodName];
+    await persistField('favorites', favorites);
+    dataRef.current = { ...dataRef.current, favorites };
     dispatch({ type: 'TOGGLE_FAVORITE', payload: foodName });
-  }, []);
+  }, [persistField]);
 
   const setLoading = useCallback((loading: boolean) => {
     dispatch({ type: 'SET_LOADING', payload: loading });
   }, []);
 
-  const reset = useCallback(() => {
+  const reset = useCallback(async () => {
+    const empty: PersistedData = {
+      userProfile: null,
+      dailyGoal: null,
+      meals: [],
+      weightProgress: [],
+      exercises: [],
+      favorites: [],
+    };
+    await Promise.all([
+      persistField('profile', null),
+      persistField('dailyGoal', null),
+      persistField('meals', []),
+      persistField('weightProgress', []),
+      persistField('exercises', []),
+      persistField('favorites', []),
+    ]);
+    dataRef.current = empty;
     dispatch({ type: 'CLEAR_USER_DATA' });
-  }, []);
+  }, [persistField]);
 
   // Derived helpers ------------------------------------------------------------
-  const recomputeGoalFromProfile = useCallback(() => {
+  const recomputeGoalFromProfile = useCallback(async () => {
     if (!state.userProfile) return;
     const calories = calculateDailyCalories(state.userProfile);
     const goal = buildDailyGoal(calories);
+    const nextProfile: UserProfile = {
+      ...state.userProfile,
+      dailyCalories: calories,
+      dailyProtein: goal.protein,
+      dailyCarbs: goal.carbs,
+      dailyFat: goal.fat,
+    };
+    await persistField('profile', nextProfile);
+    await persistField('dailyGoal', goal);
+    dataRef.current = { ...dataRef.current, userProfile: nextProfile, dailyGoal: goal };
     dispatch({ type: 'SET_DAILY_GOAL', payload: goal });
-    dispatch({
-      type: 'SET_USER_PROFILE',
-      payload: {
-        ...state.userProfile,
-        dailyCalories: calories,
-        dailyProtein: goal.protein,
-        dailyCarbs: goal.carbs,
-        dailyFat: goal.fat,
-      },
-    });
-  }, [state.userProfile]);
+    dispatch({ type: 'SET_USER_PROFILE', payload: nextProfile });
+  }, [state.userProfile, persistField]);
 
   // Apply a signed-in session and load (or migrate) its local data.
   const applySession = useCallback(async (token: string, user: { id: string; email: string; name: string }) => {
@@ -465,6 +558,14 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
       }
     }
 
+    dataRef.current = {
+      userProfile: data.profile ?? null,
+      dailyGoal: data.dailyGoal ?? null,
+      meals: data.meals ?? [],
+      weightProgress: data.weights ?? [],
+      exercises: data.exercises ?? [],
+      favorites: data.favorites ?? [],
+    };
     dispatch({ type: 'SET_CURRENT_USER', payload: nextUser });
     dispatch({ type: 'SET_USER_PROFILE', payload: data.profile ?? null });
     dispatch({ type: 'SET_DAILY_GOAL', payload: data.dailyGoal as DailyGoal });
@@ -481,6 +582,14 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     await AsyncStorage.setItem('currentUser', JSON.stringify(guest));
     dispatch({ type: 'SET_CURRENT_USER', payload: guest });
     const data = await loadAllUserData(GUEST_ID);
+    dataRef.current = {
+      userProfile: data.profile ?? null,
+      dailyGoal: data.dailyGoal ?? null,
+      meals: data.meals ?? [],
+      weightProgress: data.weights ?? [],
+      exercises: data.exercises ?? [],
+      favorites: data.favorites ?? [],
+    };
     if (data.profile) dispatch({ type: 'SET_USER_PROFILE', payload: data.profile });
     if (data.dailyGoal) dispatch({ type: 'SET_DAILY_GOAL', payload: data.dailyGoal });
     if (data.meals) dispatch({ type: 'SET_MEALS', payload: data.meals });
@@ -494,6 +603,14 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     await clearAuthToken();
     await AsyncStorage.removeItem('currentUser');
     currentUserIdRef.current = null;
+    dataRef.current = {
+      userProfile: null,
+      dailyGoal: null,
+      meals: [],
+      weightProgress: [],
+      exercises: [],
+      favorites: [],
+    };
     dispatch({ type: 'SET_CURRENT_USER', payload: null });
     dispatch({ type: 'CLEAR_USER_DATA' });
   }, []);

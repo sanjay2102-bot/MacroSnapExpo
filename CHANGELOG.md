@@ -3,6 +3,27 @@
 All notable changes to MacroSnap are listed here.
 Format based on Keep a Changelog; this project uses semantic versioning.
 
+## [Unreleased] — 2026-12-18 (final polish & QA pass)
+
+### Fixed
+- **Sign-in:** corrected stale backend LAN IP in `.env` (`10.3.204.174` → `192.168.0.102`); web preview now auto-uses `localhost:3001` when the configured endpoint is a local LAN IP.
+- **Notes:** added `notes` to meal entries. Manual Entry, Camera result (Meal note) and Diary edit now save notes; diary rows display notes; notes survive reload and can be edited or cleared.
+- **Persistence:** all mutations now write to storage first and return a Promise. UI awaits confirmation before showing success, shows inline errors, keeps typed data on failure, and blocks double taps. Profile, weight, exercise, favorites, meals and notes all use this path.
+- **Diary edit sheet:** now a real `Modal` with keyboard avoidance and bottom safe-area padding (previously rendered in-flow and could be invisible/off-screen).
+- **Camera correction:** “This is wrong” button now works (modal was never rendered). New correction sheet supports database search, rename, grams, and custom calories/macros. Custom-item gram edits now rescale correctly.
+- **Camera review:** remove wrong item, add missing food, ±10/±50g steppers, low-confidence warning, cancel analysis, stale-result guard, meal note, and manual-entry fallback on errors/non-food.
+- **Search:** relevance ranking, typo tolerance (“chiken”, “biryni”), recent foods and favorites on the search screen, repeat recent entry, and custom-food fallback on no results.
+- **Nutrition:** shared `getDailySummary` (Gross = food, Net = Gross − Exercise, Remaining = Goal − Net); Diary shows remaining and the net equation; new accounts get the same default goal as Dashboard.
+- **Touch targets & layout:** small buttons 44, medium 48, large 54; icon buttons 48; inputs 48; chips/steppers/row actions 44; tab bar respects bottom safe area, hides on keyboard, and nested Add Food routes are full-screen.
+- **Forms:** keyboard avoidance for diary edit, exercise, correction and portion sheets; decimal input support; bounds validation; empty-state and error guidance.
+- **Web reliability:** removed invalid `outline` style key in IconButton that caused console errors and an error toast intercepting bottom-of-page taps; cross-platform `confirmAction` makes sign out/delete/remove confirmations work on web; web modals open without slide-offset issues.
+
+### Added
+- `src/components/CorrectionModal.tsx`, `src/utils/confirm.ts`.
+- `getDailySummary` in `src/utils/nutrition.ts`.
+- Search ranking/typo tests and gross/net/remaining tests (logic tests now 64/64).
+- Docs: `UX_AUDIT.md`, `BUG_TRACKER.md`, `QA_TEST_MATRIX.md`; updated test report and coordination notes.
+
 ## [Unreleased] — 2026-12-18
 
 ### Added

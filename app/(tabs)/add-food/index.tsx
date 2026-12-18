@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -9,6 +9,7 @@ import { ScreenHeader, OptionCard, SegmentedControl } from '@/components/ui/Prim
 import { MealEntry, MealType } from '@/models';
 import { getTodayISO } from '@/utils/nutrition';
 import { FOOD_DATABASE } from '@/data/foods';
+import { confirmAction } from '@/utils/confirm';
 
 const MEAL_OPTIONS: { label: string; value: MealType }[] = [
   { label: 'Breakfast', value: MealType.BREAKFAST },
@@ -36,6 +37,8 @@ export default function AddFoodScreen() {
       : defaultMealForNow()
   );
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
 
   const recentFoods = useMemo(() => {
     const seen = new Set<string>();
@@ -59,27 +62,46 @@ export default function AddFoodScreen() {
     [state.favorites]
   );
 
-  const logFromTemplate = (item: { foodName: string; serving: string; calories: number; protein: number; carbs: number; fat: number; source: MealEntry['source'] }) => {
-    addMeal({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      foodName: item.foodName,
-      serving: item.serving,
-      calories: item.calories,
-      protein: item.protein,
-      carbs: item.carbs,
-      fat: item.fat,
-      mealType,
-      date: getTodayISO(),
-      source: item.source ?? 'search',
-    });
-    setMessage(`${item.foodName} added to ${mealType}.`);
+  const logFromTemplate = async (
+    key: string,
+    item: { foodName: string; serving: string; calories: number; protein: number; carbs: number; fat: number; source: MealEntry['source']; notes?: string }
+  ) => {
+    if (savingKey) return; // block double taps
+    setSavingKey(key);
+    setError(null);
+    setMessage(null);
+    try {
+      await addMeal({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        foodName: item.foodName,
+        serving: item.serving,
+        calories: item.calories,
+        protein: item.protein,
+        carbs: item.carbs,
+        fat: item.fat,
+        mealType,
+        date: getTodayISO(),
+        source: item.source ?? 'search',
+        ...(item.notes?.trim() ? { notes: item.notes.trim() } : {}),
+      });
+      setMessage(`${item.foodName} added to ${mealType}.`);
+    } catch (e: any) {
+      setError(e?.message || 'Could not save that food. Please try again.');
+    } finally {
+      setSavingKey(null);
+    }
   };
 
   const handleRemoveFavorite = (name: string) => {
-    Alert.alert('Remove favorite?', `Remove "${name}" from favorites?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => toggleFavorite(name) },
-    ]);
+    confirmAction({
+      title: 'Remove favorite?',
+      message: `Remove "${name}" from favorites?`,
+      confirmText: 'Remove',
+      destructive: true,
+      onConfirm: () => {
+        void toggleFavorite(name).catch((e: any) => setError(e?.message || 'Could not update favorites.'));
+      },
+    });
   };
 
   const s = useThemedStyles((t) => ({
@@ -109,19 +131,26 @@ export default function AddFoodScreen() {
     name: { fontSize: 15, fontWeight: '700' as const, color: t.colors.textPrimary },
     meta: { fontSize: 12, color: t.colors.textTertiary, marginTop: 2 },
     kcal: { fontSize: 13, fontWeight: '800' as const, color: t.colors.textSecondary },
+    rowPressed: { opacity: 0.6 },
     success: {
       backgroundColor: t.colors.successLight,
       padding: t.spacing[3],
       borderRadius: t.borderRadius.md,
     },
     successText: { color: t.colors.success, fontSize: 13, fontWeight: '700' as const },
+    error: {
+      backgroundColor: t.colors.errorLight,
+      padding: t.spacing[3],
+      borderRadius: t.borderRadius.md,
+    },
+    errorText: { color: t.colors.error, fontSize: 13, fontWeight: '600' as const },
     hint: { fontSize: 13, color: t.colors.textTertiary, textAlign: 'center' as const, paddingVertical: t.spacing[2] },
   }));
 
   const go = (route: string) => router.push(`${route}?mealType=${mealType}` as any);
 
   return (
-    <SafeAreaView style={s.container} testID="add-food-screen">
+    <SafeAreaView style={s.container} edges={['top', 'left', 'right']} testID="add-food-screen">
       <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
         <ScreenHeader title="Add Food" subtitle="Snap, search, or type your meal" />
 
@@ -135,6 +164,11 @@ export default function AddFoodScreen() {
         {message && (
           <View style={s.success}>
             <Text style={s.successText}>{message}</Text>
+          </View>
+        )}
+        {error && (
+          <View style={s.error}>
+            <Text style={s.errorText}>{error}</Text>
           </View>
         )}
 
@@ -182,9 +216,10 @@ export default function AddFoodScreen() {
             recentFoods.map((item) => (
               <TouchableOpacity
                 key={item.foodName}
-                style={s.row}
+                style={[s.row, savingKey === `recent:${item.foodName}` && s.rowPressed]}
+                disabled={!!savingKey}
                 onPress={() =>
-                  logFromTemplate({
+                  logFromTemplate(`recent:${item.foodName}`, {
                     foodName: item.foodName,
                     serving: item.serving,
                     calories: item.calories,
@@ -192,6 +227,7 @@ export default function AddFoodScreen() {
                     carbs: item.carbs,
                     fat: item.fat,
                     source: item.source ?? 'search',
+                    notes: item.notes,
                   })
                 }
                 accessibilityLabel={`Add ${item.foodName} again`}
@@ -200,8 +236,8 @@ export default function AddFoodScreen() {
                   <MaterialCommunityIcons name="history" size={20} color={theme.colors.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={s.name}>{item.foodName}</Text>
-                  <Text style={s.meta}>{item.serving} · tap to add again</Text>
+                  <Text style={s.name} numberOfLines={1}>{item.foodName}</Text>
+                  <Text style={s.meta} numberOfLines={1}>{item.serving} · {savingKey === `recent:${item.foodName}` ? 'Saving…' : 'tap to add again'}</Text>
                 </View>
                 <Text style={s.kcal}>{Math.round(item.calories)} kcal</Text>
               </TouchableOpacity>
@@ -218,9 +254,10 @@ export default function AddFoodScreen() {
             favoriteEntries.map((f) => (
               <View key={f.name} style={s.row}>
                 <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 12 }}
+                  style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 12, opacity: savingKey === `fav:${f.name}` ? 0.6 : 1 }}
+                  disabled={!!savingKey}
                   onPress={() =>
-                    logFromTemplate({
+                    logFromTemplate(`fav:${f.name}`, {
                       foodName: f.name,
                       serving: f.serving,
                       calories: f.calories,
@@ -241,7 +278,12 @@ export default function AddFoodScreen() {
                   </View>
                   <Text style={s.kcal}>{f.calories} kcal</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => handleRemoveFavorite(f.name)} hitSlop={10} accessibilityLabel={`Remove ${f.name} from favorites`}>
+                <TouchableOpacity
+                  onPress={() => handleRemoveFavorite(f.name)}
+                  style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${f.name} from favorites`}
+                >
                   <MaterialCommunityIcons name="star-off-outline" size={20} color={theme.colors.textTertiary} />
                 </TouchableOpacity>
               </View>

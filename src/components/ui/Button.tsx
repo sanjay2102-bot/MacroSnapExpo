@@ -33,11 +33,13 @@ export interface ButtonProps {
   accessibilityLabel?: string;
 }
 
+// Touch targets: 44pt minimum on iOS, 48dp on Android. Every button size
+// meets at least 44pt; md and above meet 48dp.
 const sizeConfig = {
-  sm: { height: 36, paddingHorizontal: 12, fontSize: 13, iconSize: 16, gap: 6 },
-  md: { height: 44, paddingHorizontal: 16, fontSize: 15, iconSize: 20, gap: 8 },
-  lg: { height: 52, paddingHorizontal: 20, fontSize: 16, iconSize: 22, gap: 8 },
-  xl: { height: 56, paddingHorizontal: 24, fontSize: 17, iconSize: 24, gap: 10 },
+  sm: { height: 44, paddingHorizontal: 14, fontSize: 14, iconSize: 18, gap: 6 },
+  md: { height: 48, paddingHorizontal: 16, fontSize: 15, iconSize: 20, gap: 8 },
+  lg: { height: 54, paddingHorizontal: 20, fontSize: 16, iconSize: 22, gap: 8 },
+  xl: { height: 58, paddingHorizontal: 24, fontSize: 17, iconSize: 24, gap: 10 },
 } as const;
 
 export const Button = ({
@@ -318,7 +320,9 @@ export const IconButton = ({
     iconColor: {
       primary: theme.colors.textOnPrimary,
       secondary: theme.colors.primary,
-      outline: theme.colors.primary,
+      // Named "outlineColor" because "outline" is a reserved CSS shorthand
+      // and React Native Web rejects it inside StyleSheet.create.
+      outlineColor: theme.colors.primary,
       ghost: theme.colors.textPrimary,
       destructive: theme.colors.textOnPrimary,
     },
@@ -353,7 +357,7 @@ export const IconButton = ({
     style,
   ].filter(Boolean);
 
-  const iconColor = themedStyles.iconColor[variant];
+  const iconColor = themedStyles.iconColor[variant === 'outline' ? 'outlineColor' : variant];
 
   const handlePress = () => {
     if (!disabled && !loading && onPress) {

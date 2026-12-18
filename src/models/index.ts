@@ -99,6 +99,8 @@ export interface MealEntry {
   date: string; // ISO date string (YYYY-MM-DD)
   imageData?: string; // base64 (data url) or URI
   source?: 'manual' | 'search' | 'analysis';
+  /** Optional free-text note shown under the item in the diary. */
+  notes?: string;
 }
 
 export enum MealType {
