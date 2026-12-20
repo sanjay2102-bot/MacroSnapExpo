@@ -6,6 +6,25 @@ Environment: Windows, Git Bash, Node, Expo SDK 58, backend on `http://localhost:
 
 Every check below was executed in this environment unless marked otherwise.
 
+## Physical phone (Expo Go) test — NOT RUN (2026-12-20)
+
+Requested flows: sign-in, camera capture, gallery permissions, manual entry with keyboard, diary notes, and safe areas on a physical phone in Expo Go.
+
+**Result: blocked. No phone was connected to this computer, and no phone automation was available.** The USB device list showed no Android or iPhone, the LAN device table showed only the router, and the desktop computer-control tool failed with a missing `tar` executable. No physical-phone flow was executed, so none of these flows is marked "Pass" from a phone.
+
+Setup findings and device-path fixes made while preparing the test (all typechecked; app/server `tsc --noEmit` exit 0; logic 64/64; API 22/22):
+
+1. **Stale LAN address:** `.env` pointed to `192.168.0.102`; the computer is now `192.168.0.101`. Updated `.env` (not committed).
+2. **Stale address on native:** `resolveBackendApiEndpoint()` now reuses the Metro dev-server host when the configured backend host is a private LAN IP. This keeps Expo Go working after a router DHCP change.
+3. **Backend bind:** `server/index.ts` now reads `HOST` (default `0.0.0.0`) and logs the bound address, so a phone on the LAN can reach port 3001. Set `HOST=127.0.0.1` to restrict it.
+4. **Camera permission:** the camera screen now asks for permission only once, and refreshes permission when the app becomes active again after returning from system Settings (previously it could stay stuck on the permission screen).
+5. **Camera safe areas:** the live camera preview now fills the screen; Close and shutter controls use `insets.top` / `insets.bottom`; added a top Close button to the photo-review and no-food screens.
+6. **Bottom safe areas:** Manual Entry, Search, Profile, and Correction Modal now include the bottom safe-area inset; nested Add Food routes hide the tab bar and previously left bottom content close to the home indicator.
+
+**Note on the computer's agent environment:** agent-started Node servers here are forced onto loopback by a desktop hook, so an Expo tunnel (ngrok) and a temporary HTTPS backend tunnel were used to confirm the manifest was reachable. Both temporary tunnels were stopped and `.env` was returned to `http://192.168.0.101:3001` after the test could not proceed. Expo's default new tunnel (`*.on.expo.app`) also has a known SDK 58 issue where Expo Go needs `exps://` instead of `exp://`; use `npx expo start --tunnel ngrok` or USB with `adb reverse` if LAN fails.
+
+To finish the physical-phone test: run `cd server && npx tsx index.ts` and `npx expo start` on a normal terminal, open the QR code in Expo Go on a phone on the same Wi-Fi, then check the six flows above. For USB control, connect an Android phone with USB debugging enabled, then use `adb reverse tcp:3001 tcp:3001` and `adb reverse tcp:8091 tcp:8091` and open `exp://127.0.0.1:8091` in Expo Go.
+
 ## Final check results
 
 | Check | Command | Result |

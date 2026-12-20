@@ -3,6 +3,19 @@
 All notable changes to MacroSnap are listed here.
 Format based on Keep a Changelog; this project uses semantic versioning.
 
+## [Unreleased] — 2026-12-20 (Expo Go device preparation)
+
+### Fixed
+- **Backend LAN access:** server now reads `HOST` (default `0.0.0.0`) so a phone on the same Wi-Fi can reach port 3001; set `HOST=127.0.0.1` to restrict.
+- **Stale LAN IP on phones:** native API endpoint now uses the Metro dev-server host when `.env` points at a private LAN IP, so Expo Go keeps working after a DHCP change. `.env` updated locally to `192.168.0.101` (not committed).
+- **Camera permission:** asks once, and refreshes permission on app active so returning from Settings unlocks the camera.
+- **Camera safe areas:** full-screen preview; Close and shutter controls use top/bottom insets; added top Close on photo-review and no-food screens.
+- **Bottom safe areas:** Manual Entry, Search, Profile, and Correction Modal include the bottom inset; tab bar handles bottom inset.
+
+### Testing
+- App/server TypeScript pass, logic 64/64, API 22/22 after the above changes.
+- Physical-phone Expo Go tests were **not run**: no phone is connected to this computer. See `TEST_REPORT.md` for the exact blocked status and the steps to finish.
+
 ## [Unreleased] — 2026-12-18 (final polish & QA pass)
 
 ### Fixed

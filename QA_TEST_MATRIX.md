@@ -34,6 +34,7 @@ Status values:
 | Auth | Delete account | **Pass (API)** | Account deleted and old token rejected |
 | Auth | Google Sign-In real flow | **Not tested** | Needs configured OAuth client IDs |
 | Auth | Expired token guidance | **Not tested** | Cached offline session kept; no dedicated re-auth screen |
+| Auth | Sign in on physical phone (Expo Go) | **Not tested** | No phone connected; endpoint/LAN fixes typechecked only |
 | Persistence | Save manual food | **Pass** | Added “QA Paneer Bowl” 150g 420 kcal with note |
 | Persistence | Note saved and shown | **Pass** | Diary row showed note immediately |
 | Persistence | Note survives page reload | **Pass** | Reloaded diary; note still present |
@@ -55,7 +56,9 @@ Status values:
 | Manual entry | Zero calories, decimals, negative/NaN rejection | **Pass (logic + code)** | Validator allows 0 and decimals, rejects invalid/out-of-range values |
 | Camera | Identify burger / roti / biryani / non-food | **Pass (API pipeline)** | 9/9 photo tests (photorealistic generated images) |
 | Camera | Low-confidence notice, edit portion, correct food, add/remove item, cancel, manual fallback | **Pass (code + typecheck)** | Not exercised on a device camera |
-| Camera | Camera/gallery permission denied flow | **Not tested on device** | Code offers Library, Settings, Back |
+| Camera | Physical phone camera capture (Expo Go) | **Not tested** | No phone connected |
+| Camera | Camera permission deny / Settings return | **Not tested on device** | Permission refresh on app active and single-request guard added; typechecked only |
+| Camera | Gallery permission and pick on phone | **Not tested** | No phone connected; iOS PHPicker/Android photo picker do not need full library permission |
 | Nutrition | BMR/TDEE/macro targets, portion scaling | **Pass (logic)** | Included in 64/64 tests |
 | Nutrition | Gross/Net/Remaining and exercise day isolation | **Pass (logic)** | New `getDailySummary` tests |
 | Exercise | Add exercise and net calculation | **Pass (logic + API)**, UI not re-run | Dashboard code updated to await persistence; modal not clicked in browser |
@@ -66,8 +69,11 @@ Status values:
 | Web | No console errors on Diary load | **Pass** | Console clean after style fix |
 | Web | Destructive confirmations work | **Pass** | Sign out confirmed via web confirm helper; native Alert unchanged |
 | Layout | 390×844 mobile viewport | **Pass** | Reviewed register, dashboard, manual entry, diary, profile flows |
-| Layout | Small/large screens, large font scaling, dark/light | **Not tested exhaustively** | Dark appearance observed; no multi-size screenshot audit |
-| Platform | Expo Go on phone | **Not tested** | Expo Doctor 20/20; no physical device run |
+| Layout | Small/large screens, large font scaling, dark/light | **Not tested exhaustively** | Dark appearance observed on web only; no multi-size or phone screenshot audit |
+| Device | Safe areas on phone (notch/home indicator) | **Not tested** | Camera, Manual Entry, Search, Profile, Correction Modal, and tab bar now use safe-area insets; no phone screenshot check |
+| Platform | Expo Go on phone | **Not tested** | No phone connected. Expo Dev Server manifest and backend HTTPS tunnel were confirmed reachable by HTTP, but no device loaded the app. Expo Doctor 20/20 |
+| Device | Manual entry keyboard + safe areas on phone | **Not tested** | Keyboard avoidance, `KeyboardAvoidingView`, and bottom safe areas present; only typechecked/web checked |
+| Device | Diary notes on phone | **Not tested** | Notes flow passed in web browser only |
 | Platform | Android/iOS production builds | **Not tested** | Requires EAS credentials/Apple account |
 
 ## Edge cases checked in code

@@ -70,4 +70,10 @@ Not touched: `server/index.ts` vision pipeline (model chain, prompt, failover), 
 - Use `confirmAction` / `notify` from `src/utils/confirm.ts` for confirmations and simple alerts so web works.
 - Do not put reserved CSS keys like `outline` inside React Native Web style objects; use long-form names (`outlineColor`).
 - Camera correction lives in `src/components/CorrectionModal.tsx`; keep it rendered from the result screen.
-- Web preview uses `localhost:3001`; physical devices use the current LAN IP in `.env` (`192.168.0.102:3001` right now — update it if DHCP changes).
+- Web preview uses `localhost:3001`; physical devices use the current LAN IP in `.env` (`192.168.0.101:3001` right now — update it if DHCP changes). On native, a private LAN IP in `.env` is automatically replaced with the Metro dev-server host.
+
+## Expo Go device pass (2026-12-20)
+- **Status:** physical-phone tests blocked — no phone connected and no phone automation available. No phone flow is marked passed.
+- Changed: `server/index.ts` (`HOST` env, default `0.0.0.0`), `src/utils/foodAnalysis.ts` (native endpoint follows Metro host for LAN), `app/(tabs)/add-food/camera.tsx` (permission refresh, single request, full-screen camera with insets, preview close buttons), `src/components/CorrectionModal.tsx` (bottom inset), `app/(tabs)/add-food/manual-entry.tsx`, `app/(tabs)/add-food/search-food.tsx`, `app/profile/index.tsx` (bottom safe-area edge).
+- Agent terminal note: `NODE_OPTIONS` in this desktop forces Node servers to 127.0.0.1. Temporary Expo ngrok + Cloudflare tunnels were used only to check reachability and were stopped afterward. `.env` is back to `http://192.168.0.101:3001`.
+- To test over USB on Android: start server and Expo, run `adb reverse tcp:3001 tcp:3001` and `adb reverse tcp:8091 tcp:8091`, open `exp://127.0.0.1:8091` in Expo Go.

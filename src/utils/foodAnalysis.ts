@@ -95,7 +95,27 @@ export function resolveBackendApiEndpoint(): string {
       }
     }
   }
-  if (configured) return withoutTrailingSlash(configured);
+  if (configured) {
+    const normalized = withoutTrailingSlash(configured);
+    // On a physical phone in Expo Go, the LAN IP in .env can go stale when the
+    // router assigns a new address. The Metro host is the computer's current
+    // address, so reuse it when the configured host is a private LAN address.
+    if (Platform.OS !== 'web') {
+      const expoHost = getExpoDevServerHost();
+      if (expoHost && isPrivateLanHost(expoHost)) {
+        try {
+          const parsed = new URL(normalized);
+          if (isPrivateLanHost(parsed.hostname)) {
+            parsed.hostname = expoHost;
+            return withoutTrailingSlash(parsed.toString());
+          }
+        } catch {
+          /* keep configured value */
+        }
+      }
+    }
+    return normalized;
+  }
 
   const expoHost = getExpoDevServerHost();
   if (expoHost && expoHost !== 'localhost' && expoHost !== '127.0.0.1') {

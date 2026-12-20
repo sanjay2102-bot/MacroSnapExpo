@@ -13,6 +13,7 @@ import {
   TextInput,
   Modal,
   KeyboardAvoidingView,
+  AppState,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView as Camera, useCameraPermissions } from 'expo-camera';
@@ -109,8 +110,9 @@ export default function CameraFlowScreen() {
   const { addMeal } = useAppContext();
   const insets = useSafeAreaInsets();
 
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
   const cameraRef = useRef<Camera | null>(null);
+  const autoRequestedRef = useRef(false);
   const [facing, setFacing] = useState<CameraFacing>('back');
   const [flashMode, setFlashMode] = useState<FlashMode>('off');
 
@@ -432,15 +434,23 @@ export default function CameraFlowScreen() {
       }
     };
 
-  const handlePermissionChange = () => {
-    if (permission !== null && !permission.granted && permission.canAskAgain) {
-      requestPermission();
-    }
-  };
-
+  // Ask once when the screen opens. If the user denies, do not ask again in a
+  // loop; the permission screen offers explicit buttons instead.
   useEffect(() => {
-    handlePermissionChange();
-  }, [permission]);
+    if (!permission || autoRequestedRef.current) return;
+    autoRequestedRef.current = true;
+    if (!permission.granted && permission.canAskAgain) {
+      void requestPermission();
+    }
+  }, [permission, requestPermission]);
+
+  // Refresh permission when the user comes back from the system Settings app.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void getPermission();
+    });
+    return () => sub.remove();
+  }, [getPermission]);
 
   // ---------------------------------------------------------------------------
   // Permission states
@@ -478,16 +488,16 @@ export default function CameraFlowScreen() {
 
   if (!hasPicture && !showLoadingOverlay) {
     return (
-      <SafeAreaView style={styles.container} edges={['top', 'bottom', 'left', 'right']}>
+      <View style={styles.container}>
         <Camera
           ref={cameraRef}
           style={StyleSheet.absoluteFill}
           facing={facing}
           flash={flashMode}
         />
-        <SafeAreaView style={styles.overlay} edges={[]}>
+        <View style={styles.overlay}>
           <TouchableOpacity
-            style={styles.closeButton}
+            style={[styles.closeButton, { top: insets.top + 12 }]}
             onPress={() => router.back()}
             accessibilityLabel="Close camera"
           >
@@ -495,12 +505,12 @@ export default function CameraFlowScreen() {
           </TouchableOpacity>
 
           {error && (
-            <View style={[styles.banner, { backgroundColor: theme.colors.errorLight }]}>
+            <View style={[styles.banner, { marginTop: insets.top + 64, backgroundColor: theme.colors.errorLight }]}>
               <Text style={{ color: theme.colors.error }}>{error}</Text>
             </View>
           )}
 
-          <View style={styles.controlBar}>
+          <View style={[styles.controlBar, { bottom: insets.bottom + 24 }]}>
             <TouchableOpacity onPress={pickFromLibrary} style={styles.sideButton} accessibilityLabel="Photo library">
               <MaterialCommunityIcons name="image" size={26} color="#fff" />
             </TouchableOpacity>
@@ -517,8 +527,8 @@ export default function CameraFlowScreen() {
               <MaterialCommunityIcons name="camera-flip" size={26} color="#fff" />
             </TouchableOpacity>
           </View>
-        </SafeAreaView>
-      </SafeAreaView>
+        </View>
+      </View>
     );
   }
 
@@ -567,6 +577,14 @@ export default function CameraFlowScreen() {
         {pictureUri && (
           <Image source={{ uri: pictureUri }} style={styles.previewImage} resizeMode="contain" />
         )}
+        <TouchableOpacity
+          onPress={() => router.back()}
+          style={[styles.previewCloseButton, { top: insets.top + 12 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        >
+          <MaterialCommunityIcons name="close" size={24} color="#fff" />
+        </TouchableOpacity>
         <View style={[styles.captureButtons, { paddingBottom: 20 + insets.bottom }]}>
           <View style={[styles.banner, { backgroundColor: theme.colors.errorLight, marginBottom: 12 }]}>
             <View style={styles.bannerRow}>
@@ -606,6 +624,14 @@ export default function CameraFlowScreen() {
         {pictureUri && (
           <Image source={{ uri: pictureUri }} style={styles.previewImage} resizeMode="contain" />
         )}
+        <TouchableOpacity
+          onPress={() => router.back()}
+          style={[styles.previewCloseButton, { top: insets.top + 12 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        >
+          <MaterialCommunityIcons name="close" size={24} color="#fff" />
+        </TouchableOpacity>
         <View style={[styles.captureButtons, { paddingBottom: 20 + insets.bottom }]}>
           {error && (
             <View style={[styles.banner, { backgroundColor: theme.colors.errorLight, marginBottom: 12 }]}>
@@ -1012,7 +1038,6 @@ const styles = StyleSheet.create({
   overlay: { flex: 1 },
   closeButton: {
     position: 'absolute',
-    top: 16,
     left: 16,
     zIndex: 10,
     width: 48,
@@ -1021,6 +1046,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 24,
     backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  previewCloseButton: {
+    position: 'absolute',
+    left: 16,
+    zIndex: 10,
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 24,
+    backgroundColor: 'rgba(0,0,0,0.45)',
   },
   headerIconButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24 },
   cancelAnalysis: {
@@ -1046,7 +1082,6 @@ const styles = StyleSheet.create({
   banner: { marginHorizontal: 16, marginTop: 56, padding: 10, borderRadius: 8 },
   controlBar: {
     position: 'absolute',
-    bottom: 40,
     left: 0,
     right: 0,
     flexDirection: 'row',

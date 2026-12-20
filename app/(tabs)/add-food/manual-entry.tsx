@@ -128,7 +128,7 @@ export default function ManualEntryScreen() {
   };
 
   return (
-    <SafeAreaView style={themedStyles.container} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={themedStyles.container} edges={['top', 'bottom', 'left', 'right']}>
       <View style={themedStyles.header}>
         <Button variant="ghost" size="sm" onPress={() => router.back()} leftIcon={<Text>‹</Text>}>
           Back

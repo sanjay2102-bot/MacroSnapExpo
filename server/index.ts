@@ -886,8 +886,12 @@ app.get('/', (req, res) => {
 // START THE SERVER
 // ============================================================
 
-app.listen(PORT, () => {
-  console.log(`🚀 MacroSnapExpo Backend API running on port ${PORT}`);
+// Listen on all interfaces so phones on the same Wi-Fi (Expo Go) can reach
+// the backend. Set HOST=127.0.0.1 to restrict it to this computer only.
+const HOST = process.env.HOST || '0.0.0.0';
+
+app.listen(PORT, HOST, () => {
+  console.log(`🚀 MacroSnapExpo Backend API running on ${HOST}:${PORT}`);
   console.log(`📡 Endpoint: POST http://localhost:${PORT}/api/analyze-food`);
   console.log(
     `🤖 Vision:   ${VISION_CONFIG.provider} models=[${VISION_CONFIG.models.join(', ')}] — real image analysis only, no demo mode`

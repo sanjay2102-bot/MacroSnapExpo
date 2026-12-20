@@ -193,7 +193,7 @@ export default function SearchFoodScreen() {
   };
 
   return (
-    <SafeAreaView style={s.container} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={s.container} edges={['top', 'bottom', 'left', 'right']}>
       <View style={s.header}>
         <Button variant="ghost" size="sm" onPress={() => router.back()} leftIcon={<Text>‹</Text>} accessibilityLabel="Go back">
           Back

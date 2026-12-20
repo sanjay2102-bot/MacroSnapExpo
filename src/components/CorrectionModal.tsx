@@ -8,6 +8,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useThemedStyles, useThemeTokens } from '@/theme';
 import { Button } from '@/components/ui/Button';
@@ -26,6 +27,7 @@ const clampGrams = (n: number) => Math.max(1, Math.min(5000, Math.round(n)));
 
 export function CorrectionModal({ visible, food, onClose, onSave, onSearch }: CorrectionModalProps) {
   const theme = useThemeTokens();
+  const insets = useSafeAreaInsets();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFood, setSelectedFood] = useState<any | null>(null);
   const [customName, setCustomName] = useState('');
@@ -191,7 +193,7 @@ export function CorrectionModal({ visible, food, onClose, onSave, onSearch }: Co
       borderTopRightRadius: t.borderRadius.xl,
       paddingHorizontal: t.layout.screenPaddingHorizontal,
       paddingTop: t.spacing[4],
-      paddingBottom: t.spacing[6],
+      paddingBottom: t.spacing[6] + insets.bottom,
       maxHeight: '90%' as const,
       ...t.shadows.xl,
     },
