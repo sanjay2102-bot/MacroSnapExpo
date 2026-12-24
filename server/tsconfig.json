@@ -6,5 +6,5 @@
     }
   },
   "extends": "expo/tsconfig.base",
-  "include": ["auth.ts", "index.ts", "test-logic.ts"]
+  "include": ["auth.ts", "index.ts", "mlService.ts", "test-logic.ts"]
 }

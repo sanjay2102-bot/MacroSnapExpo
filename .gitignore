@@ -44,6 +44,17 @@ server/.env.*
 
 # local server data and test artifacts
 server/data/
+
+# ML service: local Python env, downloaded models, datasets, feedback
+ml-service/.venv/
+ml-service/.env
+ml-service/**/__pycache__/
+ml-service/models/depth-anything-v2-small/
+ml-service/models/portion/*.joblib
+ml-service/models/portion/staging/
+ml-service/datasets/
+ml-service/data/feedback/
+ml-service/.pytest_cache/
 server/.test-tmp/
 Microsoft/
 

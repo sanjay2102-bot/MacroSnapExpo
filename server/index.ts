@@ -43,6 +43,14 @@ import {
 // Import authentication dependencies
 import bcrypt from 'bcryptjs';
 import { registerAuthRoutes } from './auth';
+import {
+  analyzeWithMlService,
+  getMlServiceConfig,
+  getMlServiceHealth,
+  isMlServiceConfigured,
+  submitMlFeedback,
+  anonymousUserRef,
+} from './mlService';
 
 // authenticateJWT attaches the decoded token payload to req.user.
 declare global {
@@ -670,31 +678,74 @@ if (!fs.existsSync(envExamplePath)) {
  */
 app.post('/api/analyze-food', async (req, res) => {
   try {
-    const { image } = req.body ?? {};
+    const body = req.body ?? {};
+    const singleImage = body.image;
+    const imageList: unknown[] = Array.isArray(body.images) ? body.images : singleImage ? [singleImage] : [];
+    const scanMode = body.scan_mode === 'precision' || body.scan_mode === 'exact' ? body.scan_mode : 'quick';
+    if (typeof body.scan_mode === 'string' && !['quick', 'precision', 'exact'].includes(body.scan_mode)) {
+      return res.status(400).json({ success: false, error: 'scan_mode must be quick, precision or exact.' });
+    }
+    let measuredGrams: number | undefined;
+    if (body.measured_grams !== undefined && body.measured_grams !== null && body.measured_grams !== '') {
+      measuredGrams = Number(body.measured_grams);
+      if (!Number.isFinite(measuredGrams) || measuredGrams < 1 || measuredGrams > 5000) {
+        return res.status(400).json({ success: false, error: 'Measured weight must be between 1 and 5000 g.' });
+      }
+    }
+    if (scanMode === 'exact' && measuredGrams === undefined) {
+      return res.status(400).json({ success: false, error: 'Exact mode needs a measured weight in grams.' });
+    }
 
     // Validate request
-    if (!image || typeof image !== 'string') {
+    if (imageList.length === 0 || typeof imageList[0] !== 'string') {
       return res.status(400).json({
         success: false,
         error: 'No image provided for analysis.',
       });
     }
-
-    // Strip data URL prefix and check the decoded size
-    const base64Payload = image.replace(/^data:[^;]+;base64,/, '');
-    if (!base64Payload || base64Payload.length < 100) {
-      return res.status(400).json({
-        success: false,
-        error: 'Image payload is empty or too small to analyze.',
-      });
+    if (imageList.length > 3) {
+      return res.status(400).json({ success: false, error: 'Too many images. Max 3 per scan.' });
     }
+    for (const candidate of imageList) {
+      if (typeof candidate !== 'string') {
+        return res.status(400).json({ success: false, error: 'Each image must be a base64 string.' });
+      }
+      const payload = candidate.replace(/^data:[^;]+;base64,/, '');
+      if (!payload || payload.length < 100) {
+        return res.status(400).json({
+          success: false,
+          error: 'Image payload is empty or too small to analyze.',
+        });
+      }
+      const imageSize = Buffer.from(payload, 'base64').length;
+      if (imageSize > VISION_CONFIG.maxImageSize) {
+        return res.status(400).json({
+          success: false,
+          error: `Image too large: ${(imageSize / 1024 / 1024).toFixed(1)}MB. Max: ${VISION_CONFIG.maxImageSize / 1024 / 1024}MB`,
+        });
+      }
+    }
+    const images = imageList as string[];
+    const image = images[0];
 
-    const imageSize = Buffer.from(base64Payload, 'base64').length;
-    if (imageSize > VISION_CONFIG.maxImageSize) {
-      return res.status(400).json({
-        success: false,
-        error: `Image too large: ${(imageSize / 1024 / 1024).toFixed(1)}MB. Max: ${VISION_CONFIG.maxImageSize / 1024 / 1024}MB`,
-      });
+    // Preferred path: external Python ML service (validation, depth,
+    // portion estimation with ranges, nutrition DB, feedback). If it is not
+    // configured or fails, fall back to the built-in Gemini pipeline below.
+    if (isMlServiceConfigured()) {
+      try {
+        const mlResult = await analyzeWithMlService({
+          images,
+          scanMode,
+          measuredGrams,
+          referenceObject: body.reference_object && typeof body.reference_object === 'object' ? body.reference_object : undefined,
+          arMeasurement: body.ar_measurement && typeof body.ar_measurement === 'object' ? body.ar_measurement : undefined,
+        });
+        if (mlResult) {
+          return res.json({ ...mlResult, pipeline_mode: 'ml-service' });
+        }
+      } catch (mlErr) {
+        console.error('[ml-service] analysis failed, using built-in pipeline:', mlErr instanceof Error ? mlErr.message : mlErr);
+      }
     }
 
     // Stage 1: Call vision AI for food detection + identification
@@ -719,6 +770,8 @@ app.post('/api/analyze-food', async (req, res) => {
     ) {
       return res.json({
         success: true,
+        analysis_id: `legacy-${Date.now().toString(36)}`,
+        scan_mode: scanMode,
         food_detected: false,
         image_type: validated.image_type || 'non_food',
         confidence: validated.confidence || 0,
@@ -729,6 +782,9 @@ app.post('/api/analyze-food', async (req, res) => {
             ? 'Image is unclear. Please retake with better lighting.'
             : 'No food detected. Please take a clear photo of your food.'),
         nutrition_available: false,
+        total: { calories: 0, protein: 0, carbs: 0, fat: 0, fibre: 0, calorie_range: { low: 0, high: 0 } },
+        warnings: [],
+        pipeline_mode: 'builtin-fallback',
       });
     }
 
@@ -797,20 +853,39 @@ app.post('/api/analyze-food', async (req, res) => {
       }
 
       const displayName = matchedEntry?.name || aiName;
+      // Legacy fallback has no scale calibration: report a realistic range
+      // (Quick scan, +/-35%) and label the source clearly.
+      const isMeasured = scanMode === 'exact' && measuredGrams !== undefined && foodsWithNutrition.length === 0;
+      const finalGrams = isMeasured ? Math.round(measuredGrams!) : grams;
+      if (isMeasured) {
+        const refGrams = matchedEntry ? getReferenceGrams(matchedEntry.serving) : 100;
+        const scale = finalGrams / refGrams;
+        nutrition = {
+          ...nutrition,
+          calories: matchedEntry ? Math.round(matchedEntry.calories * scale) : nutrition.calories,
+          protein: matchedEntry ? Math.round(matchedEntry.protein * scale * 10) / 10 : nutrition.protein,
+          carbs: matchedEntry ? Math.round(matchedEntry.carbs * scale * 10) / 10 : nutrition.carbs,
+          fat: matchedEntry ? Math.round(matchedEntry.fat * scale * 10) / 10 : nutrition.fat,
+        };
+      }
+      const errorPct = isMeasured ? 0 : 35;
+      const lowG = isMeasured ? finalGrams : Math.max(5, Math.round((finalGrams * (1 - errorPct / 100)) / 5) * 5);
+      const highG = isMeasured ? finalGrams : Math.ceil((finalGrams * (1 + errorPct / 100)) / 5) * 5;
       
       foodsWithNutrition.push({
         foodName: displayName,
         name: displayName,
         serving: matchedEntry?.serving || 'unknown',
-        servingSize: `${grams}g`,
-        estimatedServing: `${grams}g`,
-        estimated_grams: grams,
-        estimatedGrams: grams,
+        servingSize: `${finalGrams}g`,
+        estimatedServing: `${finalGrams}g`,
+        estimated_grams: finalGrams,
+        estimatedGrams: finalGrams,
         quantity: item.quantity,
         calories: nutrition.calories,
         protein: nutrition.protein,
         carbs: nutrition.carbs,
         fat: nutrition.fat,
+        fibre: 0,
         confidence: item.confidence,
         dbMatch,
         nutritionSource: nutrition.source,
@@ -818,6 +893,22 @@ app.post('/api/analyze-food', async (req, res) => {
         nutritionDetails: nutrition.details,
         ingredients: ingredients.length > 0 ? ingredients : undefined,
         nutritionLookupFailed: nutrition.source === 'unavailable',
+        weight_range: { low_g: lowG, high_g: highG },
+        portion_confidence: isMeasured ? 0.95 : 0.45,
+        portion_confidence_label: isMeasured ? 'high' : 'low',
+        scale_source: isMeasured ? 'measured' : 'standard_portion',
+        scale_basis: isMeasured
+          ? 'Weight entered by the user (Exact mode).'
+          : 'Built-in fallback: visual estimate with a standard serving. Start the ML service for calibrated ranges.',
+        standard_portions: {
+          small_g: Math.round(finalGrams * 0.67),
+          medium_g: finalGrams,
+          large_g: Math.round(finalGrams * 1.5),
+        },
+        cooking_method: null,
+        calorie_range: isMeasured
+          ? { low: nutrition.calories, high: nutrition.calories }
+          : { low: Math.round(nutrition.calories * 0.8), high: Math.round(nutrition.calories * 1.25) },
       });
 
       if (nutrition.source !== 'unavailable' && (nutrition.calories > 0 || nutrition.protein > 0 || nutrition.carbs > 0 || nutrition.fat > 0)) {
@@ -829,20 +920,33 @@ app.post('/api/analyze-food', async (req, res) => {
       }
     }
 
+    const overallConfidence = validated.confidence || 0;
     return res.json({
       success: true,
+      analysis_id: `legacy-${Date.now().toString(36)}`,
+      scan_mode: scanMode,
       food_detected: true,
       image_type: 'food',
-      confidence: validated.confidence || 0,
+      confidence: overallConfidence,
+      needs_confirmation: overallConfidence < 0.6 || foodsWithNutrition.some((f) => f.confidence < 0.6),
       items: foodsWithNutrition,
       message: validated.message,
       nutrition_available: nutritionAvailable,
+      warnings: isMlServiceConfigured()
+        ? ['ML service is unavailable. Results use the built-in fallback estimate.']
+        : ['ML service is not configured. Start it for depth, calibrated portion ranges and fibre data.'],
       total: {
         calories: totalCalories,
         protein: Math.round(totalProtein * 10) / 10,
         carbs: Math.round(totalCarbs * 10) / 10,
         fat: Math.round(totalFat * 10) / 10,
+        fibre: 0,
+        calorie_range: {
+          low: Math.round(totalCalories * 0.8),
+          high: Math.round(totalCalories * 1.25),
+        },
       },
+      pipeline_mode: 'builtin-fallback',
     });
   } catch (error) {
     console.error('Analysis endpoint error:', error);
@@ -856,6 +960,51 @@ app.post('/api/analyze-food', async (req, res) => {
   }
 });
 
+// ============================================================
+// FEEDBACK PROXY (to the ML service)
+// ============================================================
+// Receives user corrections from the app and forwards them to the ML
+// service. The ML service API key never reaches the app.
+app.post('/api/feedback', async (req: any, res) => {
+  try {
+    const body = req.body ?? {};
+    const corrected = body.corrected;
+    if (!corrected || typeof corrected !== 'object' || typeof corrected.name !== 'string' || !corrected.name.trim()) {
+      return res.status(400).json({ success: false, error: 'A corrected food name is required.' });
+    }
+    if (!isMlServiceConfigured()) {
+      return res.status(503).json({ success: false, error: 'Feedback service is not configured on this server.' });
+    }
+    const payload = {
+      analysis_id: body.analysis_id,
+      user_id: anonymousUserRef(req.headers.authorization),
+      original: body.original,
+      corrected: {
+        name: corrected.name,
+        grams: corrected.grams,
+        ingredients: Array.isArray(corrected.ingredients) ? corrected.ingredients.slice(0, 20) : undefined,
+        cooking_method: corrected.cooking_method,
+        calories: corrected.calories,
+        protein: corrected.protein,
+        carbs: corrected.carbs,
+        fat: corrected.fat,
+      },
+      weight_source: body.weight_source || 'guess',
+      consent: body.consent === true,
+      images: body.consent === true && Array.isArray(body.images) ? body.images.slice(0, 1) : undefined,
+      app_version: body.app_version,
+    };
+    const result = await submitMlFeedback(payload);
+    if (!result.ok || !result.json) {
+      return res.status(502).json({ success: false, error: result.json?.detail || 'Could not save feedback.' });
+    }
+    return res.json(result.json);
+  } catch (err) {
+    console.error('Feedback endpoint error:', err);
+    return res.status(500).json({ success: false, error: 'Could not save feedback.' });
+  }
+});
+
 // Authentication routes (register/login/google/me/password reset/delete)
 registerAuthRoutes(app);
 
@@ -866,12 +1015,16 @@ registerAuthRoutes(app);
 /**
  * Health check endpoint
  */
-app.get('/health', (req, res) => {
+app.get('/health', async (req, res) => {
+  const mlHealth = await getMlServiceHealth();
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
     vision_provider: VISION_CONFIG.provider,
     models: VISION_CONFIG.models,
+    ml_service_configured: isMlServiceConfigured(),
+    ml_service: mlHealth,
+    ml_service_url: getMlServiceConfig()?.url || null,
   });
 });
 

@@ -15,13 +15,20 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import type { EditableFoodItem } from '@/utils/foodAnalysis';
 
+export type CorrectionWeightSource = 'scale' | 'reference' | 'guess';
+
 interface CorrectionModalProps {
   visible: boolean;
   food: EditableFoodItem | null;
   onClose: () => void;
-  onSave: (updatedFood: EditableFoodItem) => void;
+  onSave: (
+    updatedFood: EditableFoodItem,
+    meta: { weightSource: CorrectionWeightSource; consent: boolean }
+  ) => void;
   onSearch: (query: string) => any[];
 }
+
+const COOKING_METHOD_OPTIONS = ['raw', 'boiled', 'steamed', 'grilled', 'roasted', 'fried', 'curry', 'baked', 'other'];
 
 const clampGrams = (n: number) => Math.max(1, Math.min(5000, Math.round(n)));
 
@@ -39,6 +46,10 @@ export function CorrectionModal({ visible, food, onClose, onSave, onSearch }: Co
   const [macrosTouched, setMacrosTouched] = useState(false);
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [ingredientsText, setIngredientsText] = useState('');
+  const [cookingMethod, setCookingMethod] = useState('other');
+  const [weightSource, setWeightSource] = useState<CorrectionWeightSource>('guess');
+  const [consent, setConsent] = useState(false);
 
   useEffect(() => {
     if (!visible || !food) return;
@@ -54,6 +65,15 @@ export function CorrectionModal({ visible, food, onClose, onSave, onSearch }: Co
     setSearchResults([]);
     setSearchQuery('');
     setError(null);
+    setIngredientsText(
+      (food.ingredients || [])
+        .filter((i) => i.name)
+        .map((i) => (i.grams > 0 ? `${i.name}:${i.grams}` : i.name))
+        .join(', ')
+    );
+    setCookingMethod(food.cookingMethod || 'other');
+    setWeightSource(food.scaleSource === 'measured' ? 'scale' : 'guess');
+    setConsent(false);
   }, [visible, food]);
 
   const handleSearch = (text: string) => {
@@ -181,8 +201,35 @@ export function CorrectionModal({ visible, food, onClose, onSave, onSearch }: Co
       };
     }
 
+    // Ingredients text: "rice:150, oil:10" (grams optional). These are kept
+    // for display and feedback; totals still come from the calories/macros.
+    const parsedIngredients = ingredientsText
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const [rawName, rawGrams] = part.split(':').map((s) => s.trim());
+        const grams = rawGrams ? parseFloat(rawGrams) : 0;
+        return {
+          name: rawName,
+          grams: Number.isFinite(grams) && grams > 0 ? Math.round(grams) : 0,
+          calories: 0,
+          protein: 0,
+          carbs: 0,
+          fat: 0,
+          dbMatch: false,
+        };
+      })
+      .filter((i) => i.name.length > 0)
+      .slice(0, 20);
+    updatedFood = {
+      ...updatedFood,
+      cookingMethod,
+      ingredients: parsedIngredients.length > 0 ? parsedIngredients : undefined,
+    };
+
     setError(null);
-    onSave(updatedFood);
+    onSave(updatedFood, { weightSource, consent });
   };
 
   const s = useThemedStyles((t) => ({
@@ -358,6 +405,92 @@ export function CorrectionModal({ visible, food, onClose, onSave, onSearch }: Co
                 <Text style={s.helper}>These values are totals for the weight above, not per 100 g.</Text>
               </>
             )}
+
+            <Input
+              label="Ingredients (optional)"
+              placeholder="e.g., rice:150, chicken:80, oil:10"
+              value={ingredientsText}
+              onChangeText={setIngredientsText}
+              autoCorrect={false}
+              variant="outlined"
+            />
+            <Text style={s.helper}>
+              Separate with commas. Grams are optional. Totals still come from calories and macros above.
+            </Text>
+
+            <Text style={[s.helper, { color: theme.colors.textSecondary, fontWeight: '600' }]}>Cooking method</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {COOKING_METHOD_OPTIONS.map((method) => {
+                const active = cookingMethod === method;
+                return (
+                  <TouchableOpacity
+                    key={method}
+                    onPress={() => setCookingMethod(method)}
+                    style={{
+                      minHeight: 44,
+                      paddingHorizontal: 12,
+                      justifyContent: 'center',
+                      borderRadius: 12,
+                      backgroundColor: active ? theme.colors.primary : theme.colors.surfaceHover,
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Cooking method ${method}`}
+                  >
+                    <Text style={{ color: active ? theme.colors.textOnPrimary : theme.colors.textPrimary, fontSize: 13, fontWeight: '600' }}>
+                      {method}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={[s.helper, { color: theme.colors.textSecondary, fontWeight: '600' }]}>How do you know the weight?</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {([
+                { label: 'Kitchen scale', value: 'scale' as const },
+                { label: 'Known-size object / AR', value: 'reference' as const },
+                { label: 'My best guess', value: 'guess' as const },
+              ]).map((option) => {
+                const active = weightSource === option.value;
+                return (
+                  <TouchableOpacity
+                    key={option.value}
+                    onPress={() => setWeightSource(option.value)}
+                    style={{
+                      minHeight: 44,
+                      paddingHorizontal: 12,
+                      justifyContent: 'center',
+                      borderRadius: 12,
+                      backgroundColor: active ? theme.colors.primary : theme.colors.surfaceHover,
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Weight source ${option.label}`}
+                  >
+                    <Text style={{ color: active ? theme.colors.textOnPrimary : theme.colors.textPrimary, fontSize: 13, fontWeight: '600' }}>
+                      {option.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center' }}
+              onPress={() => setConsent((v) => !v)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: consent }}
+              accessibilityLabel="Share this correction and photo to improve MacroSnap"
+            >
+              <MaterialCommunityIcons
+                name={consent ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                size={22}
+                color={consent ? theme.colors.primary : theme.colors.textTertiary}
+                style={{ marginRight: 8 }}
+              />
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }}>
+                Share this correction and photo to improve MacroSnap. Leave unchecked to keep the photo private.
+              </Text>
+            </TouchableOpacity>
 
             {error && (
               <View style={s.errorBox}>

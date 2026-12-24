@@ -23,6 +23,7 @@ import {
   FoodItem,
   FoodRecognitionResult,
   RecognizedFoodItem,
+  ScanMode,
 } from '../models';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
@@ -140,8 +141,13 @@ const ANALYSIS_FAILED_MESSAGE = "Couldn't analyze this image. Please try again."
 
 interface VisionAIResponse {
   success?: boolean;
+  analysis_id?: string;
+  scan_mode?: ScanMode;
   food_detected: boolean;
   confidence?: number;
+  needs_confirmation?: boolean;
+  warnings?: string[];
+  pipeline_mode?: string;
   items?: Array<{
     name: string;
     foodName?: string;
@@ -158,16 +164,36 @@ interface VisionAIResponse {
     protein?: number;
     carbs?: number;
     fat?: number;
+    fibre?: number;
     nutritionSource?: NutritionSource;
     nutritionConfidence?: number;
     nutritionDetails?: string;
     ingredients?: IngredientNutrition[];
     nutritionLookupFailed?: boolean;
+    // Portion estimation from the ML pipeline
+    weight_range?: { low_g?: number; high_g?: number };
+    portion_confidence?: number;
+    portion_confidence_label?: 'low' | 'medium' | 'high';
+    scale_source?: string;
+    scale_basis?: string;
+    standard_portions?: { small_g?: number; medium_g?: number; large_g?: number };
+    cooking_method?: string | null;
   }>;
   message?: string;
   image_type?: 'food' | 'non_food' | 'unclear';
   nutrition_available?: boolean;
+  total?: { calorie_range?: { low?: number; high?: number } };
   error?: string;
+}
+
+export interface AnalyzeFoodOptions {
+  scanMode?: ScanMode;
+  /** Extra views for Precision scan (base64 data URLs, same meal). */
+  extraImages?: string[];
+  /** Kitchen-scale weight for Exact mode. */
+  measuredGrams?: number;
+  referenceObject?: { type: string; width_cm?: number; bbox?: number[] };
+  arMeasurement?: { length_cm?: number; width_cm?: number; height_cm?: number; volume_ml?: number };
 }
 
 // ---------------------------------------------------------------------------
@@ -249,9 +275,25 @@ function validateBackendResponse(data: unknown): VisionAIResponse {
  * Calls the backend endpoint which forwards the actual image to the vision AI.
  * The private API key never leaves the server.
  */
-async function callBackendVisionAI(imageData: string): Promise<VisionAIResponse> {
+async function callBackendVisionAI(
+  imageData: string,
+  options: AnalyzeFoodOptions = {}
+): Promise<VisionAIResponse> {
   // Guard: never upload a device URI in place of real image data.
   const payload = assertImageBase64(imageData);
+  const extraImages = (options.extraImages || []).map((img) => assertImageBase64(img));
+  const scanMode: ScanMode = options.scanMode || 'quick';
+
+  const requestBody: Record<string, unknown> = {
+    image: payload,
+    scan_mode: scanMode,
+  };
+  if (extraImages.length > 0) requestBody.images = [payload, ...extraImages].slice(0, 3);
+  if (typeof options.measuredGrams === 'number' && Number.isFinite(options.measuredGrams)) {
+    requestBody.measured_grams = options.measuredGrams;
+  }
+  if (options.referenceObject) requestBody.reference_object = options.referenceObject;
+  if (options.arMeasurement) requestBody.ar_measurement = options.arMeasurement;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AI_TIMEOUT);
@@ -263,7 +305,7 @@ async function callBackendVisionAI(imageData: string): Promise<VisionAIResponse>
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ image: payload }),
+      body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
   } catch (err: unknown) {
@@ -379,7 +421,7 @@ export interface EditableFoodItem extends FoodItem {
   /** Grams currently displayed / editable by the user */
   estimatedGrams: number;
   /** Nutrition per 100 g — lets us rescale instantly without re-analysis */
-  per100g: { calories: number; protein: number; carbs: number; fat: number };
+  per100g: { calories: number; protein: number; carbs: number; fat: number; fibre?: number };
   /** True when nutrition came from FOOD_DATABASE; false = unknown, not editable */
   dbMatch: boolean;
   /** Optional raw AI estimate for context */
@@ -406,14 +448,14 @@ export interface EditableFoodItem extends FoodItem {
 export function recalculateForGrams(
   item: Pick<EditableFoodItem, 'per100g' | 'nutritionSource'>,
   grams: number
-): { calories: number; protein: number; carbs: number; fat: number } {
+): { calories: number; protein: number; carbs: number; fat: number; fibre: number } {
   const g = Math.max(1, Math.round(grams));
   const f = item.per100g;
   
   // Only calculate if we have some nutrition data (not unavailable)
   if (item.nutritionSource === 'unavailable' || 
       (f.calories === 0 && f.protein === 0 && f.carbs === 0 && f.fat === 0)) {
-    return { calories: 0, protein: 0, carbs: 0, fat: 0 };
+    return { calories: 0, protein: 0, carbs: 0, fat: 0, fibre: 0 };
   }
   
   return {
@@ -421,6 +463,7 @@ export function recalculateForGrams(
     protein: Math.round(((f.protein * g) / 100) * 10) / 10,
     carbs: Math.round(((f.carbs * g) / 100) * 10) / 10,
     fat: Math.round(((f.fat * g) / 100) * 10) / 10,
+    fibre: Math.round((((f.fibre ?? 0) * g) / 100) * 10) / 10,
   };
 }
 
@@ -436,12 +479,17 @@ export function recalculateForGrams(
  * is never uploaded — if base64 is unavailable this throws and the UI shows
  * a controlled error.
  */
-export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult> {
+export async function analyzeFood(
+  imageData: string,
+  options: AnalyzeFoodOptions = {}
+): Promise<FoodAnalysisResult> {
   // Stage 0: validate that we have real image bytes
   const payload = assertImageBase64(imageData);
 
-  // Stage 1: Vision AI via secure backend — food detection & identification
-  const backend = await callBackendVisionAI(payload);
+  // Stage 1: ML backend — validation, detection/identification, depth, portion
+  // estimation, nutrition lookup and uncertainty ranges.
+  const backend = await callBackendVisionAI(payload, options);
+  const scanMode: ScanMode = options.scanMode || 'quick';
 
   // Stage 2: Non-food / unclear — NO fallback food, NO guessing
   if (!backend.food_detected || !backend.items || backend.items.length === 0) {
@@ -451,6 +499,10 @@ export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult
       total: { calories: 0, protein: 0, carbs: 0, fat: 0 },
       imageData,
       source: 'vision-ai',
+      analysisId: backend.analysis_id,
+      scanMode,
+      warnings: backend.warnings,
+      pipelineMode: backend.pipeline_mode,
       recognitionResult: {
         foodDetected: false,
         confidence: backend.confidence ?? 0,
@@ -512,16 +564,20 @@ export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult
       const nutritionConfidence = backendNutritionConfidence ?? (dbMatch ? 1.0 : 0);
       const nutritionDetails = backendNutritionDetails ?? '';
 
+      const range = item.weight_range;
+      const std = item.standard_portions;
       foods.push({
         id: `${name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         foodName: item.foodName ?? name,
         name: item.foodName ?? name,
+        originalName: name,
         servingSize: `${Math.round(grams)}g`,
         estimatedServing: `${Math.round(grams)}g`,
         calories,
         protein,
         carbs,
         fat,
+        fibre: Math.round((Number(item.fibre ?? 0) + Number.EPSILON) * 10) / 10,
         confidence,
         estimatedGrams: Math.round(grams),
         per100g,
@@ -534,6 +590,20 @@ export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult
         nutritionDetails,
         ingredients: backendIngredients,
         nutritionLookupFailed: backendNutritionLookupFailed ?? (nutritionSource === 'unavailable'),
+        // Portion estimation metadata
+        weightRange:
+          range && typeof range.low_g === 'number' && typeof range.high_g === 'number'
+            ? { lowG: Math.round(range.low_g), highG: Math.round(range.high_g) }
+            : undefined,
+        portionConfidence: typeof item.portion_confidence === 'number' ? item.portion_confidence : undefined,
+        portionConfidenceLabel: item.portion_confidence_label,
+        scaleSource: item.scale_source,
+        scaleBasis: item.scale_basis,
+        standardPortions:
+          std && typeof std.small_g === 'number' && typeof std.medium_g === 'number' && typeof std.large_g === 'number'
+            ? { smallG: Math.round(std.small_g), mediumG: Math.round(std.medium_g), largeG: Math.round(std.large_g) }
+            : undefined,
+        cookingMethod: item.cooking_method || undefined,
       });
 
       if (nutritionSource !== 'unavailable') {
@@ -628,6 +698,15 @@ export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult
     },
     imageData,
     source: 'vision-ai',
+    analysisId: backend.analysis_id,
+    scanMode,
+    needsConfirmation: backend.needs_confirmation,
+    warnings: backend.warnings,
+    pipelineMode: backend.pipeline_mode,
+    totalCalorieRange:
+      backend.total?.calorie_range && typeof backend.total.calorie_range.low === 'number' && typeof backend.total.calorie_range.high === 'number'
+        ? { low: backend.total.calorie_range.low, high: backend.total.calorie_range.high }
+        : undefined,
     recognitionResult: {
       foodDetected: true,
       confidence: backend.confidence ?? 0,
@@ -654,7 +733,57 @@ export async function analyzeFood(imageData: string): Promise<FoodAnalysisResult
  */
 export const foodAnalysisService = {
   analyzeFood,
+  submitFeedback,
 };
+
+export interface ScanFeedbackPayload {
+  analysisId?: string;
+  original: {
+    name: string;
+    grams?: number;
+    ingredients?: IngredientNutrition[];
+    cookingMethod?: string;
+  };
+  corrected: {
+    name: string;
+    grams: number;
+    ingredients?: Array<{ name: string; grams: number }>;
+    cookingMethod?: string;
+    calories?: number;
+    protein?: number;
+    carbs?: number;
+    fat?: number;
+  };
+  weightSource: 'scale' | 'reference' | 'guess';
+  consent: boolean;
+  image?: string;
+}
+
+/**
+ * Sends a user correction to the backend feedback proxy. Images are sent only
+ * when the user explicitly consents. Failures are silent (feedback is not
+ * required for logging a meal).
+ */
+export async function submitFeedback(payload: ScanFeedbackPayload): Promise<boolean> {
+  try {
+    const body: Record<string, unknown> = {
+      analysis_id: payload.analysisId,
+      original: payload.original,
+      corrected: payload.corrected,
+      weight_source: payload.weightSource,
+      consent: payload.consent,
+    };
+    if (payload.consent && payload.image) body.images = [payload.image];
+    const res = await fetch(`${BACKEND_API_ENDPOINT}/api/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 export const mockFoodAnalysisService = foodAnalysisService;
 

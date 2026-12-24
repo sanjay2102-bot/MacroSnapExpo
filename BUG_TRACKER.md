@@ -49,6 +49,10 @@ Status legend: **Fixed** = changed and checked; **Fixed (previous pass)** = fixe
 | 38 | Onboarding | “Get Started” navigated before profile writes finished and hid write errors | `setUserProfile` / `setDailyGoal` were not awaited | Await both writes and show an inline save error | **Fixed** — typecheck |
 | 39 | Touch target | Meal-type segments were about 32pt tall | Padding only | `minHeight: 44` and selected accessibility state | **Fixed** — typecheck |
 | 40 | Auth forms | Keyboard “done” could submit while a request was running | Submit handlers had no loading guard | Handlers return early while loading; Sign In / Register have a Back button | **Fixed** — typecheck |
+| 41 | Food recognition | A burger could be identified as Greek yogurt, and portions were fixed servings | Nutrition was estimated from one generic name string and a single fixed serving; no per-item detection, no weight range, no confidence | New ML pipeline: per-item identification with ingredients/cooking method, USDA/IFCT per-100 g lookup, rejection of weak matches, weight range and portion confidence | **Fixed** — 34/34 ML tests, 6/6 real-image smoke cases |
+| 42 | ML pipeline | Food photos returned HTTP 500 while non-food photos worked | `item_count` was read before assignment in the portion-model block | Moved the count before use; smoke test covers the path | **Fixed** — smoke test 6/6 |
+| 43 | Portion estimation | A burger estimated at 436–465 g (1107 kcal) from a plate reference | Reference geometry was weighted 60/40 and accepted up to 3× the vision estimate | Use geometry only when it agrees within 0.5–2×, clamp it and weight it 25/75; measured weight is still exact | **Fixed** — re-run on the same photo now returns 199 g (505 kcal) |
+| 44 | Exact mode | A measured weight produced a 2 g range (213–215 g) | Range rounding did not special-case exact weights | Exact weights return an exact range | **Fixed** — unit test |
 
 ## Remaining limitations (not bugs fixed here)
 
@@ -60,4 +64,8 @@ Status legend: **Fixed** = changed and checked; **Fixed (previous pass)** = fixe
 | Native visual check at multiple font scales | Only web at 390×844 and system dark theme inspected |
 | Password reset email delivery | Uses `devCode` in dev; production email provider still needed |
 | Cloud sync across devices | Data is local per account id on the device |
+| Camera/gallery on a real phone after the ML UI changes | No device connected; UI changes are typechecked only |
+| ARKit/ARCore metric measurement | Needs a native development build; the API and fallback exist |
+| Full kitchen-scale accuracy | Protocol written (`ml-service/EVALUATION.md`), not yet run at scale |
+| Portion model domain gap | Trained on overhead RealSense frames from a small Nutrition5k sample; phone-photo accuracy is lower and Indian dishes are under-represented |
 | Expired session | App keeps cached profile offline; server-required actions show an error, no dedicated re-auth screen |

@@ -1,0 +1,97 @@
+{
+  "dataset": "Nutrition5k (seeded sample of overhead RGB + raw depth frames)",
+  "features": [
+    "area_fraction",
+    "mean_relative_depth",
+    "foreground_ratio",
+    "bbox_width_norm",
+    "bbox_height_norm",
+    "mean_r",
+    "mean_g",
+    "mean_b",
+    "std_r",
+    "std_g",
+    "std_b",
+    "log_n_ingredients",
+    "aspect_ratio",
+    "depth_spread"
+  ],
+  "target": "log(total_mass_g / 150)",
+  "seed": 42,
+  "splits": {
+    "train": 191,
+    "val": 40,
+    "test": 42
+  },
+  "split_policy": "unique dish_id per split, seeded shuffle, no leakage",
+  "model": "HistGradientBoostingRegressor",
+  "prior_grams": 150.0,
+  "train_median_g": 170.0,
+  "baseline_prior_150g": {
+    "val": {
+      "count": 40,
+      "mae_g": 110.4,
+      "median_abs_error_g": 75.0,
+      "mape_pct": 69.4,
+      "rmse_g": 151.6,
+      "bias_g": -45.3,
+      "within_25pct": 22.5,
+      "within_50pct": 42.5
+    },
+    "test": {
+      "count": 42,
+      "mae_g": 129.0,
+      "median_abs_error_g": 87.0,
+      "mape_pct": 76.1,
+      "rmse_g": 194.1,
+      "bias_g": -81.9,
+      "within_25pct": 33.3,
+      "within_50pct": 47.6
+    }
+  },
+  "baseline_train_median": {
+    "val": {
+      "count": 40,
+      "mae_g": 113.8,
+      "median_abs_error_g": 84.5,
+      "mape_pct": 81.0,
+      "rmse_g": 146.8,
+      "bias_g": -25.3,
+      "within_25pct": 22.5,
+      "within_50pct": 37.5
+    },
+    "test": {
+      "count": 42,
+      "mae_g": 127.1,
+      "median_abs_error_g": 95.5,
+      "mape_pct": 84.9,
+      "rmse_g": 186.6,
+      "bias_g": -61.9,
+      "within_25pct": 31.0,
+      "within_50pct": 50.0
+    }
+  },
+  "model_metrics": {
+    "val": {
+      "count": 40,
+      "mae_g": 88.5,
+      "median_abs_error_g": 74.7,
+      "mape_pct": 52.9,
+      "rmse_g": 116.9,
+      "bias_g": -11.3,
+      "within_25pct": 22.5,
+      "within_50pct": 55.0
+    },
+    "test": {
+      "count": 42,
+      "mae_g": 81.4,
+      "median_abs_error_g": 40.7,
+      "mape_pct": 40.7,
+      "rmse_g": 148.7,
+      "bias_g": -51.9,
+      "within_25pct": 50.0,
+      "within_50pct": 78.6
+    }
+  },
+  "trained_at": "2026-12-24T11:27:15Z"
+}

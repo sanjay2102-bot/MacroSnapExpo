@@ -3,6 +3,23 @@
 All notable changes to MacroSnap are listed here.
 Format based on Keep a Changelog; this project uses semantic versioning.
 
+## [Unreleased] — 2026-12-24 (ML portion pipeline)
+
+### Added
+- **Python ML service (`ml-service/`)**: FastAPI pipeline for image validation, food detection/identification, relative depth, hybrid portion estimation, nutrition lookup with fibre, confidence and weight ranges, and consent-gated feedback.
+- **Real depth model**: Depth Anything V2 Small (INT8 ONNX) runs on CPU for foreground and relative volume cues. It is not treated as metric depth.
+- **Trained portion model**: HistGradientBoosting regressor trained on 273 real Nutrition5k dishes and exported to ONNX. Test MAE 81.4 g vs 129.0 g for a fixed 150 g baseline (42 held-out dishes).
+- **Nutrition database**: 58 Indian and international foods with per-100 g values, fibre, density, small/medium/large servings and USDA FDC or IFCT 2017 sources.
+- **Three scan modes**: Quick (default), Precision (up to 3 angles) and Exact (kitchen-scale weight).
+- **Result UI**: weight range, portion confidence and basis, S/M/L portions, draggable weight slider, fibre, calorie range, ingredient and cooking-method correction, low-confidence confirmation gate, and a consent checkbox for sharing corrections.
+- **Feedback and retraining**: consent-gated correction store, dataset export, and a retraining script with a validation gate. No automatic retraining.
+- **Node integration**: analysis and feedback proxy with automatic fallback to the built-in Gemini pipeline when the ML service is down. New `test-ml-integration.mjs` (16 checks).
+
+### Fixed
+- **Reference-object portion overestimate**: the geometric estimate is now a small correction to the vision estimate, used only when the two agree. A burger previously inflated to 436–465 g; it now stays near the vision estimate.
+- **Pipeline crash**: `item_count` was read before assignment for food photos; fixed and covered by the real-image smoke test.
+- **Exact-mode range**: a measured weight now reports an exact range (213–213 g) instead of a rounded band.
+
 ## [Unreleased] — 2026-12-24 (pre-push interaction fixes)
 
 ### Fixed

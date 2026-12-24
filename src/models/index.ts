@@ -1,3 +1,16 @@
+export interface PortionRange {
+  lowG: number;
+  highG: number;
+}
+
+export interface StandardPortions {
+  smallG: number;
+  mediumG: number;
+  largeG: number;
+}
+
+export type ScanMode = 'quick' | 'precision' | 'exact';
+
 export interface FoodItem {
   id: string;
   name: string;
@@ -6,7 +19,17 @@ export interface FoodItem {
   protein: number;
   carbs: number;
   fat: number;
+  fibre?: number;
   confidence?: number; // 0-1, when produced by the analysis service
+  weightRange?: PortionRange;
+  portionConfidence?: number; // 0-1, confidence in the weight estimate
+  portionConfidenceLabel?: 'low' | 'medium' | 'high';
+  scaleSource?: string;
+  scaleBasis?: string;
+  standardPortions?: StandardPortions;
+  cookingMethod?: string;
+  /** Name returned by the model before any database match. */
+  originalName?: string;
 }
 
 export interface Nutrition {
@@ -37,6 +60,12 @@ export interface FoodAnalysisResult {
   imageData?: string; // base64 (data url) of the analyzed image
   source?: 'local-estimator' | 'remote' | 'vision-ai';
   recognitionResult?: FoodRecognitionResult; // Raw AI recognition for review
+  analysisId?: string;
+  scanMode?: ScanMode;
+  needsConfirmation?: boolean;
+  warnings?: string[];
+  pipelineMode?: string;
+  totalCalorieRange?: { low: number; high: number };
 }
 
 export interface UserProfile {

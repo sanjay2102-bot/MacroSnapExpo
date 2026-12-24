@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "models": {
+    "portion_regressor": {
+      "version": "portion-n5k-hgb-191tr-seed42",
+      "path": "portion/portion_regressor.onnx",
+      "features": [
+        "area_fraction",
+        "mean_relative_depth",
+        "foreground_ratio",
+        "bbox_width_norm",
+        "bbox_height_norm",
+        "mean_r",
+        "mean_g",
+        "mean_b",
+        "std_r",
+        "std_g",
+        "std_b",
+        "log_n_ingredients",
+        "aspect_ratio",
+        "depth_spread"
+      ],
+      "deployed": true,
+      "gate": {
+        "max_test_mae_g": 0.0,
+        "test_mae_g": 81.4,
+        "passed": true
+      },
+      "test_metrics": {
+        "count": 42,
+        "mae_g": 81.4,
+        "median_abs_error_g": 40.7,
+        "mape_pct": 40.7,
+        "rmse_g": 148.7,
+        "bias_g": -51.9,
+        "within_25pct": 50.0,
+        "within_50pct": 78.6
+      },
+      "trained_at": "2026-12-24T11:27:15Z",
+      "notes": "Trained on a small seeded Nutrition5k sample. Domain gap: training used overhead RealSense frames; inference uses phone photos + Depth Anything V2 relative depth. Check holdout metrics before relying on it."
+    }
+  }
+}

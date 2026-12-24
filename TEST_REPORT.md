@@ -1,10 +1,51 @@
 # Test Report — MacroSnap
 
-Last updated: 2026-12-24 (pre-push interaction fixes)
-Branch: `production-readiness`
-Environment: Windows, Git Bash, Node, Expo SDK 58, backend on `http://localhost:3001`.
+Last updated: 2026-12-24 (ML portion pipeline)
+Branch: `feature/ml-portion-pipeline`
+Environment: Windows, Git Bash, Node 24, Expo SDK 58, Python 3.14, CPU only, no GPU.
 
 Every check below was executed in this environment unless marked otherwise.
+
+## ML portion pipeline (2026-12-24)
+
+### Automated checks
+
+| Check | Result |
+|---|---|
+| ML service unit/API tests (`unittest`, 35 tests) | **35/35 passed** |
+| App TypeScript (`tsc --noEmit`) | **Pass**, exit 0 |
+| Server TypeScript (`tsc --noEmit`) | **Pass**, exit 0 |
+| Logic tests (`server/test-logic.ts`) | **64/64 passed** |
+| API tests (`server/test-api.mjs`, server on :3002) | **22/22 passed** |
+| Node → ML integration (`server/test-ml-integration.mjs`) | **16/16 passed** |
+| Real-image smoke test (`ml-service/tools/smoke_test.py`) | **6/6 passed** |
+| Fallback test with the ML service stopped | **Passed**: HTTP 200, `pipeline_mode=builtin-fallback`, ranges and a warning |
+
+### Real-image smoke test (not an accuracy benchmark)
+
+Sent the existing real photos to `POST /v1/analyze` on the CPU service:
+
+| Photo | Result | Latency |
+|---|---|---|
+| Apple (attachment) | Apple, 147 g (range 105–190), 95 kcal, fibre 3.1, trained regressor | 10.6 s |
+| Biryani | Chicken Biryani 441 g + Raita 142 g, 764 kcal total | 12.9 s |
+| Roti | Roti 62 g + Dal Tadka 232 g, 433 kcal total | 12.0 s |
+| Burger | Cheeseburger 199 g (range 140–260), 505 kcal, trained regressor | 12.0 s |
+| Laptop | Correctly rejected as non-food | 3.6 s |
+| Apple, Exact 213 g | Apple 213 g (range 213–213), 138 kcal, measured | 10.6 s |
+
+Notes:
+- Depth inference took 7.1–8.3 s on this loaded CPU; vision calls took 2.9–5.5 s; total 3.6–12.9 s.
+- The apple scan under-read the true apple weight (the true weight was not measured on a scale). The reported range contained the reference value of about 180 g.
+- Before the reference-object fix the same burger photo returned 465 g and 1181 kcal. After the fix it returned 199 g.
+- Results come from a small set of images. They show that the pipeline works end to end, not that it is accurate for all foods.
+
+### Not verified
+
+- Physical phone camera capture, gallery permissions and keyboard behaviour in Expo Go (no device connected).
+- ARKit/ARCore measurement (needs a development build and a supported device).
+- Kitchen-scale accuracy at scale; the protocol is in `ml-service/EVALUATION.md` and has not been run.
+- UI click-through after the scan-mode and result-screen changes. TypeScript passes, but the screens were not opened in a browser or on a phone in this pass.
 
 ## Pre-push interaction fixes (2026-12-24)
 
