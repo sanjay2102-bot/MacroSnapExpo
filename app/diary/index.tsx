@@ -824,7 +824,7 @@ export default function DiaryScreen() {
   }, []);
 
   const goToPrevDay = () => setSelectedDate((d) => shiftDate(d, -1));
-  const goToNextDay = () => setSelectedDate((d) => shiftDate(d, 1));
+  const goToNextDay = () => setSelectedDate((d) => (d >= getTodayISO() ? d : shiftDate(d, 1)));
   const isToday = selectedDate === getTodayISO();
 
   const themedStyles = useThemedStyles((themeTokens) => ({
@@ -881,7 +881,14 @@ export default function DiaryScreen() {
   return (
     <SafeAreaView style={themedStyles.container} testID="diary-screen">
       <View style={themedStyles.header}>
-        <Headline style={themedStyles.headerTitle}>Food Diary</Headline>
+        <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+          <IconButton
+            icon={<MaterialCommunityIcons name="arrow-left" size={22} color={theme.colors.textPrimary} />}
+            onPress={() => router.back()}
+            accessibilityLabel="Go back"
+          />
+          <Headline style={themedStyles.headerTitle}>Food Diary</Headline>
+        </View>
         <View style={themedStyles.headerActions}>
           <Button
             variant="primary"
@@ -900,7 +907,12 @@ export default function DiaryScreen() {
           <Text style={themedStyles.dayLabel}>{isToday ? 'Today' : formatDateLabel(selectedDate)}</Text>
           <Text style={themedStyles.daySub}>{isToday ? formatDateLabel(selectedDate) : 'Tap for today'}</Text>
         </TouchableOpacity>
-        <IconButton icon={<MaterialCommunityIcons name="chevron-right" size={22} />} onPress={goToNextDay} accessibilityLabel="Next day" />
+        <IconButton
+          icon={<MaterialCommunityIcons name="chevron-right" size={22} color={isToday ? theme.colors.borderMedium : theme.colors.textPrimary} />}
+          onPress={goToNextDay}
+          disabled={isToday}
+          accessibilityLabel="Next day"
+        />
       </View>
 
       <Divider style={themedStyles.divider} />

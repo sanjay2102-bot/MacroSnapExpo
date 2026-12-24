@@ -1,10 +1,42 @@
 # Test Report — MacroSnap
 
-Last updated: 2026-12-18 (final polish & QA pass)
+Last updated: 2026-12-24 (pre-push interaction fixes)
 Branch: `production-readiness`
 Environment: Windows, Git Bash, Node, Expo SDK 58, backend on `http://localhost:3001`.
 
 Every check below was executed in this environment unless marked otherwise.
+
+## Pre-push interaction fixes (2026-12-24)
+
+Second bug-fix pass before the first GitHub push. Found by tracing every screen and session path. Details are in `BUG_TRACKER.md` rows 28–40.
+
+1. **Camera result crash:** the portion editor read `editableFoods[null]` while the modal was closed. All reads now use the guarded `activePortionFood`, so the Estimated Nutrition screen opens.
+2. **Native backend endpoint:** `resolveBackendApiEndpoint()` assigned `parsed.hostname` on React Native's read-only URL. It now swaps a private LAN host with a string regex and keeps the port and path.
+3. **Continue without an account:** Sign In now awaits `ensureGuestSession()` before opening the dashboard, so entries are saved instead of being shown only in memory.
+4. **Signed-out restart:** the entry screen waits for the saved session to load and sends signed-out users to Sign In instead of opening the dashboard without an owner.
+5. **Onboarding flag:** signing in or registering sets `@onboarding_complete`; deleting an account clears it. Signed-in users no longer return to onboarding on restart.
+6. **Theme choice:** dark mode toggles now save to AsyncStorage and survive a restart.
+7. **Gallery flow:** choosing from Gallery no longer asks for camera permission (the automatic request is skipped for that route).
+8. **Repeat-safe camera saves:** analyzed items use stable meal IDs, so retry after a partial save skips items already written. Capture and gallery buttons ignore double taps.
+9. **Back navigation:** Diary and Progress now have an on-screen Back button.
+10. **Diary dates:** Next-day is disabled on today, so meals cannot be added to a future date by accident.
+11. **Add Food meal type:** the selection updates when Diary opens Add Food for a specific meal.
+12. **Onboarding save:** “Get Started” awaits profile and goal writes and shows an inline error if saving fails.
+13. **Auth forms:** submit handlers ignore repeat presses while loading; Sign In and Register have a Back button.
+14. **Touch target:** meal-type segments are at least 44pt tall.
+15. **Server typecheck scope:** `server/tsconfig.json` now lists the server TypeScript files explicitly so `tsc` does not walk test scripts or test images.
+
+Checks executed after these changes:
+
+| Check | Result |
+|---|---|
+| App TypeScript (`tsc --noEmit`) | **Pass**, exit 0 |
+| Server TypeScript (`server/tsc --noEmit`) | **Pass**, exit 0 |
+| Logic tests (`server/test-logic.ts`) | **64/64 passed** |
+| API tests (`server/test-api.mjs`) | **22/22 passed** |
+| Whitespace check (`git diff --check`) | **Clean** |
+
+Not run in this pass: physical-phone or browser click-through. Native-only changes (camera, permissions, safe areas) are verified by typecheck and code review only. The source was not run on a device after these edits.
 
 ## Physical phone (Expo Go) test — NOT RUN (2026-12-20)
 

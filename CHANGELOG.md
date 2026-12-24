@@ -3,6 +3,24 @@
 All notable changes to MacroSnap are listed here.
 Format based on Keep a Changelog; this project uses semantic versioning.
 
+## [Unreleased] — 2026-12-24 (pre-push interaction fixes)
+
+### Fixed
+- **Camera result crash:** the portion editor read `editableFoods[null]` while the modal was closed; all reads are now guarded, so the Estimated Nutrition screen opens.
+- **Native backend URL:** `resolveBackendApiEndpoint()` no longer assigns `parsed.hostname` on React Native's read-only URL; it swaps the LAN host with a string regex.
+- **Guest session from Sign In:** “Continue without an account” now awaits `ensureGuestSession()`, so entries are saved instead of disappearing on restart.
+- **Session restore:** the entry screen waits for auth restore and sends signed-out users to Sign In instead of opening an ownerless dashboard.
+- **Onboarding flag:** signing in or registering marks onboarding complete; deleting an account clears it.
+- **Theme persistence:** dark mode choice is now written to AsyncStorage and survives a restart.
+- **Gallery flow:** choosing from Gallery no longer requests camera permission.
+- **Camera repeat safety:** stable meal IDs prevent duplicates after a partial save; capture and picker double taps are blocked.
+- **Back navigation:** Diary and Progress now have an on-screen Back button.
+- **Diary dates:** Next-day is disabled on today, so meals cannot be logged for a future date by accident.
+- **Add Food meal type:** the selection updates when Diary opens Add Food for a specific meal.
+- **Onboarding save:** “Get Started” awaits profile/goal writes and shows an inline error if saving fails.
+- **Auth forms:** submit handlers ignore repeat presses while loading; Sign In and Register have a Back button.
+- **Touch targets:** meal-type segments are now at least 44pt tall.
+
 ## [Unreleased] — 2026-12-20 (Expo Go device preparation)
 
 ### Fixed

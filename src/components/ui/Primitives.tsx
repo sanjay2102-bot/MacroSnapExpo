@@ -11,7 +11,7 @@
 // ============================================================================
 
 import React from 'react';
-import { View, Text, Pressable, ViewStyle, TextStyle } from 'react-native';
+import { View, Text, Pressable, TouchableOpacity, ViewStyle, TextStyle } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useThemedStyles, useThemeTokens } from '@/theme';
 
@@ -23,22 +23,45 @@ export interface ScreenHeaderProps {
   subtitle?: string;
   right?: React.ReactNode;
   style?: ViewStyle | ViewStyle[];
+  onBack?: () => void;
 }
 
-export const ScreenHeader = ({ title, subtitle, right, style }: ScreenHeaderProps) => {
+export const ScreenHeader = ({ title, subtitle, right, style, onBack }: ScreenHeaderProps) => {
   const s = useThemedStyles((t) => ({
     row: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
     title: { color: t.colors.textPrimary },
     subtitle: { color: t.colors.textSecondary, marginTop: 2 },
     textWrap: { flexShrink: 1, paddingRight: 12 },
+    backButton: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginLeft: -10,
+      marginRight: 2,
+      alignSelf: 'center',
+    },
+    backIcon: { color: t.colors.textPrimary },
   }));
   return (
     <View style={[{ marginBottom: 16 }, s.row, style]}>
-      <View style={s.textWrap}>
-        <Text style={[{ fontFamily: 'System', fontSize: 22, fontWeight: '700', letterSpacing: -0.3 }, s.title] as TextStyle[]}>
-          {title}
-        </Text>
-        {subtitle && <Text style={[{ fontSize: 13 }, s.subtitle] as TextStyle[]}>{subtitle}</Text>}
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1 }}>
+        {onBack && (
+          <TouchableOpacity
+            onPress={onBack}
+            style={s.backButton}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+          >
+            <MaterialCommunityIcons name="arrow-left" size={24} color={s.backIcon.color} style={s.backIcon} />
+          </TouchableOpacity>
+        )}
+        <View style={s.textWrap}>
+          <Text style={[{ fontFamily: 'System', fontSize: 22, fontWeight: '700', letterSpacing: -0.3 }, s.title] as TextStyle[]}>
+            {title}
+          </Text>
+          {subtitle && <Text style={[{ fontSize: 13 }, s.subtitle] as TextStyle[]}>{subtitle}</Text>}
+        </View>
       </View>
       {right}
     </View>
@@ -221,6 +244,7 @@ export function SegmentedControl<T extends string>({ options, value, onChange, s
     },
     segment: {
       flex: 1,
+      minHeight: 44,
       alignItems: 'center',
       justifyContent: 'center',
       paddingVertical: 8,
@@ -240,6 +264,8 @@ export function SegmentedControl<T extends string>({ options, value, onChange, s
             onPress={() => onChange(opt.value)}
             style={[s.segment, active && s.active]}
             android_ripple={{ color: '#00000010' }}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
           >
             <Text style={[s.label, active && s.activeLabel] as TextStyle[]}>{opt.label}</Text>
           </Pressable>

@@ -103,14 +103,11 @@ export function resolveBackendApiEndpoint(): string {
     if (Platform.OS !== 'web') {
       const expoHost = getExpoDevServerHost();
       if (expoHost && isPrivateLanHost(expoHost)) {
-        try {
-          const parsed = new URL(normalized);
-          if (isPrivateLanHost(parsed.hostname)) {
-            parsed.hostname = expoHost;
-            return withoutTrailingSlash(parsed.toString());
-          }
-        } catch {
-          /* keep configured value */
+        // React Native's URL has a read-only hostname, so swap the host with a
+        // string match instead of assigning parsed.hostname.
+        const match = normalized.match(/^(https?:\/\/)([^/:?#]+)(.*)$/i);
+        if (match && isPrivateLanHost(match[2])) {
+          return `${match[1]}${expoHost}${match[3]}`;
         }
       }
     }

@@ -14,7 +14,7 @@ import {
 
 export default function SignInScreen() {
   const router = useRouter();
-  const { signIn, signInWithGoogle } = useAppContext();
+  const { signIn, signInWithGoogle, ensureGuestSession } = useAppContext();
   const theme = useThemeTokens();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -40,6 +40,7 @@ export default function SignInScreen() {
   const finish = () => router.replace('/(tabs)/dashboard');
 
   const handleSignIn = async () => {
+    if (loading) return;
     setError(null);
     if (!email.trim() || !password) {
       setError('Enter your email and password.');
@@ -57,6 +58,7 @@ export default function SignInScreen() {
   };
 
   const handleGoogleToken = async (idToken: string) => {
+    if (loading) return;
     setError(null);
     setLoading(true);
     try {
@@ -69,10 +71,31 @@ export default function SignInScreen() {
     }
   };
 
+  // Create the local device profile first; without it, entries are shown but
+  // never saved to storage.
+  const handleContinueWithoutAccount = async () => {
+    if (loading) return;
+    setError(null);
+    setLoading(true);
+    try {
+      await ensureGuestSession();
+      finish();
+    } catch (err: any) {
+      setError(err?.message ?? 'Could not start a local profile. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <SafeAreaView style={s.container}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+          <View style={{ alignSelf: 'flex-start' }}>
+            <Button variant="ghost" size="sm" onPress={() => router.back()} disabled={loading}>
+              ‹ Back
+            </Button>
+          </View>
           <View style={s.logo}>
             <Text style={s.logoText}>MacroSnap</Text>
             <Text style={s.tagline}>Track. Snap. Improve.</Text>
@@ -138,7 +161,7 @@ export default function SignInScreen() {
             Don't have an account? Create one
           </Button>
 
-          <Button variant="ghost" size="sm" onPress={finish} fullWidth disabled={loading}>
+          <Button variant="ghost" size="sm" onPress={handleContinueWithoutAccount} fullWidth disabled={loading}>
             Continue without an account
           </Button>
           <Text style={s.muted}>Your diary works offline on this device either way.</Text>

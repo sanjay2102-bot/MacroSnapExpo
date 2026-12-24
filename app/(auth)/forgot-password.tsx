@@ -31,6 +31,7 @@ export default function ForgotPasswordScreen() {
   }));
 
   const handleRequest = async () => {
+    if (loading) return;
     setError(null);
     setInfo(null);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
@@ -55,6 +56,7 @@ export default function ForgotPasswordScreen() {
   };
 
   const handleReset = async () => {
+    if (loading) return;
     setError(null);
     if (!code.trim()) return setError('Enter the reset code.');
     if (newPassword.length < 6) return setError('New password must be at least 6 characters.');

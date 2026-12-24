@@ -113,6 +113,8 @@ export default function CameraFlowScreen() {
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   const cameraRef = useRef<Camera | null>(null);
   const autoRequestedRef = useRef(false);
+  const capturingRef = useRef(false);
+  const pickingRef = useRef(false);
   const [facing, setFacing] = useState<CameraFacing>('back');
   const [flashMode, setFlashMode] = useState<FlashMode>('off');
 
@@ -140,7 +142,8 @@ export default function CameraFlowScreen() {
   const theme = useTheme();
 
   const takePicture = async () => {
-    if (!cameraRef.current) return;
+    if (!cameraRef.current || capturingRef.current) return;
+    capturingRef.current = true;
     try {
       // base64 is REQUIRED — the analysis pipeline uploads the exact captured
       // image bytes to the backend. Without it we refuse to analyze rather
@@ -163,10 +166,14 @@ export default function CameraFlowScreen() {
     } catch (err) {
       console.error('Take picture failed', err);
       setError('Failed to capture photo. Please try again.');
+    } finally {
+      capturingRef.current = false;
     }
   };
 
   const pickFromLibrary = async () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
     try {
       const res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -192,6 +199,8 @@ export default function CameraFlowScreen() {
     } catch (err) {
       console.error('Image picker failed', err);
       setError('Could not open photo library.');
+    } finally {
+      pickingRef.current = false;
     }
   };
 
@@ -404,7 +413,9 @@ export default function CameraFlowScreen() {
         for (let i = 0; i < foods.length; i++) {
           const food = foods[i];
           const meal: MealEntry = {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
+            // Stable id per analyzed item, so retrying after a partial save
+            // skips items that were already written instead of duplicating them.
+            id: `scan-${food.id}-${i}`,
             foodName: food.foodName || food.name,
             serving: `${food.estimatedGrams}g`,
             calories: food.calories,
@@ -437,12 +448,14 @@ export default function CameraFlowScreen() {
   // Ask once when the screen opens. If the user denies, do not ask again in a
   // loop; the permission screen offers explicit buttons instead.
   useEffect(() => {
+    // Gallery flow never shows the camera; do not ask for camera access.
+    if (params.pick === 'gallery') return;
     if (!permission || autoRequestedRef.current) return;
     autoRequestedRef.current = true;
     if (!permission.granted && permission.canAskAgain) {
       void requestPermission();
     }
-  }, [permission, requestPermission]);
+  }, [permission, requestPermission, params.pick]);
 
   // Refresh permission when the user comes back from the system Settings app.
   useEffect(() => {
@@ -662,6 +675,7 @@ export default function CameraFlowScreen() {
   // ---------------------------------------------------------------------------
   // Analysis result
   // ---------------------------------------------------------------------------
+  const activePortionFood = portionModalIndex !== null ? editableFoods[portionModalIndex] : undefined;
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }} edges={['top', 'bottom', 'left', 'right']}>
       <ScrollView
@@ -919,7 +933,7 @@ export default function CameraFlowScreen() {
                     styles.presetChip,
                     {
                       backgroundColor:
-                        editableFoods[portionModalIndex!].estimatedGrams === g
+                        activePortionFood?.estimatedGrams === g
                           ? theme.colors.primary
                           : theme.colors.surfaceHover,
                     },
@@ -931,7 +945,7 @@ export default function CameraFlowScreen() {
                   <Text
                     style={{
                       color:
-                        editableFoods[portionModalIndex!].estimatedGrams === g
+                        activePortionFood?.estimatedGrams === g
                           ? theme.colors.textOnPrimary
                           : theme.colors.textPrimary,
                       fontSize: 12,
@@ -950,7 +964,7 @@ export default function CameraFlowScreen() {
                   key={delta}
                   style={[styles.stepperBtn, { backgroundColor: theme.colors.surfaceHover }]}
                   onPress={() => {
-                    const current = parseInt(portionInput, 10) || editableFoods[portionModalIndex!].estimatedGrams;
+                    const current = parseInt(portionInput, 10) || activePortionFood?.estimatedGrams || 100;
                     const next = Math.max(1, Math.min(5000, current + delta));
                     setPortionInput(String(next));
                   }}

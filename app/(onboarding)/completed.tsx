@@ -17,9 +17,11 @@ export default function CompletedScreen() {
   const [suggestedCalories, setSuggestedCalories] = useState(0);
   const [isCalculating, setIsCalculating] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleGetStarted = async () => {
-    if (!state.userProfile) return;
+    if (!state.userProfile || isSaving) return;
+    setSaveError(null);
     setIsSaving(true);
     try {
       const calculatedCalories = calculateDailyCalories(state.userProfile);
@@ -30,20 +32,20 @@ export default function CompletedScreen() {
       // Make sure data has an owner (guest device profile or signed-in user)
       await ensureGuestSession();
 
-      setUserProfile({
+      // Wait for both writes so the dashboard always opens with saved data.
+      await setUserProfile({
         ...state.userProfile,
         dailyCalories: calculatedCalories,
         dailyProtein: macroTargets.protein,
         dailyCarbs: macroTargets.carbs,
         dailyFat: macroTargets.fat,
       });
-      setDailyGoal(dailyGoal);
+      await setDailyGoal(dailyGoal);
       await AsyncStorage.setItem(ONBOARDING_KEY, 'true');
-      // Give the debounced save a moment before navigating.
-      await new Promise((r) => setTimeout(r, 500));
       router.replace('/(tabs)/dashboard');
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error completing onboarding:', error);
+      setSaveError(error?.message || 'Could not save your profile. Please try again.');
       setIsSaving(false);
     }
   };
@@ -86,6 +88,11 @@ export default function CompletedScreen() {
         <Text style={themedStyles.calories}>{suggestedCalories} kcal</Text>
         <Text style={themedStyles.sub}>Based on your information. You can adjust it later in Profile.</Text>
       </Card>
+      {saveError && (
+        <View style={{ backgroundColor: theme.colors.errorLight, padding: 12, borderRadius: 12, marginTop: 12 }}>
+          <Text style={{ color: theme.colors.error, ...theme.typography.bodyMedium }}>{saveError}</Text>
+        </View>
+      )}
     </OnboardingShell>
   );
 }

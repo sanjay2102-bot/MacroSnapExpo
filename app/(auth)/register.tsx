@@ -38,6 +38,7 @@ export default function RegisterScreen() {
   const finish = () => router.replace('/(tabs)/dashboard');
 
   const handleSignUp = async () => {
+    if (loading) return;
     setError(null);
     if (!name.trim() || !email.trim() || !password || !confirmPassword) {
       setError('Please fill in all fields.');
@@ -67,6 +68,7 @@ export default function RegisterScreen() {
   };
 
   const handleGoogleToken = async (idToken: string) => {
+    if (loading) return;
     setError(null);
     setLoading(true);
     try {
@@ -83,6 +85,11 @@ export default function RegisterScreen() {
     <SafeAreaView style={s.container}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+          <View style={{ alignSelf: 'flex-start' }}>
+            <Button variant="ghost" size="sm" onPress={() => router.back()} disabled={loading}>
+              ‹ Back
+            </Button>
+          </View>
           <View style={s.logo}>
             <Text style={s.logoText}>Create Account</Text>
             <Text style={s.tagline}>Save your progress with MacroSnap</Text>

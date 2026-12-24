@@ -209,6 +209,7 @@ export default function ProfileScreen() {
   };
 
   const handleSaveName = async () => {
+    if (accountBusy) return;
     setAccountError(null);
     setAccountMessage(null);
     setAccountBusy(true);
@@ -223,6 +224,7 @@ export default function ProfileScreen() {
   };
 
   const handleChangePassword = async () => {
+    if (accountBusy) return;
     setAccountError(null);
     setAccountMessage(null);
     if (newPassword.length < 6) {

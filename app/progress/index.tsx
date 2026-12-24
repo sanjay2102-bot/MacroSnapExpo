@@ -69,6 +69,7 @@ export default function TrackingScreen() {
         <ScreenHeader
           title="Progress"
           subtitle="Your trends over time"
+          onBack={() => router.back()}
           right={
             <TouchableOpacity
               onPress={() => router.push('/profile')}

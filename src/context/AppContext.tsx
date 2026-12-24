@@ -534,6 +534,8 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
     await setAuthToken(token);
     const nextUser: CurrentUser = { id: user.id, email: user.email, name: user.name };
     await AsyncStorage.setItem('currentUser', JSON.stringify(nextUser));
+    // A signed-in account never needs the first-run onboarding again.
+    await AsyncStorage.setItem(ONBOARDING_KEY, 'true');
     currentUserIdRef.current = nextUser.id;
 
     let data = await loadAllUserData(nextUser.id);
@@ -625,8 +627,8 @@ export const AppProvider = ({ children }: { children: React.ReactNode }) => {
       await apiRequest('/api/auth/me', { method: 'DELETE', token });
     }
     await removeUserValues(userId);
-    // Also clear guest data when a guest deletes their profile.
-    if (user?.isGuest) await AsyncStorage.removeItem(ONBOARDING_KEY);
+    // Start fresh onboarding after the account/profile is deleted.
+    await AsyncStorage.removeItem(ONBOARDING_KEY);
     await logout();
   }, [state.currentUser, logout]);
 

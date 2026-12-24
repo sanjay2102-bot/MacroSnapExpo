@@ -6,7 +6,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { Appearance, ColorSchemeName, StyleSheet } from 'react-native';
 import { Theme, createTheme, ThemeMode } from './theme';
-import { AppProvider } from '@/context/AppContext'; // for AsyncStorage access
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const THEME_STORAGE_KEY = '@theme_mode';
@@ -72,15 +71,23 @@ export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
     };
   }, []); // Note: we removed isLoaded as a dependency because we don't have it anymore
 
+  // Save an explicit choice so it survives an app restart.
+  const updateMode = useCallback((next: ThemeMode) => {
+    setMode(next);
+    AsyncStorage.setItem(THEME_STORAGE_KEY, next).catch((e) => {
+      console.warn('Failed to save theme preference', e);
+    });
+  }, []);
+
   // Stable toggleMode that always toggles from current state
   const toggleMode = useCallback(() => {
-    setMode(mode === 'light' ? 'dark' : 'light');
-  }, [mode]);
+    updateMode(mode === 'light' ? 'dark' : 'light');
+  }, [mode, updateMode]);
 
   const theme = useMemo(() => createTheme(mode), [mode]);
 
   return (
-    <ThemeContext.Provider value={{ theme, mode, isDark: mode === 'dark', setMode, toggleMode }}>
+    <ThemeContext.Provider value={{ theme, mode, isDark: mode === 'dark', setMode: updateMode, toggleMode }}>
       {children}
     </ThemeContext.Provider>
   );

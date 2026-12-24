@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -26,16 +26,24 @@ function defaultMealForNow(): MealType {
   return MealType.SNACK;
 }
 
+function isValidMealType(v: unknown): v is MealType {
+  return typeof v === 'string' && (Object.values(MealType) as string[]).includes(v);
+}
+
 export default function AddFoodScreen() {
   const router = useRouter();
   const theme = useTheme();
   const { state, addMeal, toggleFavorite } = useAppContext();
   const params = useLocalSearchParams<{ mealType?: string }>();
   const [mealType, setMealType] = useState<MealType>(
-    (Object.values(MealType) as string[]).includes(params.mealType || '')
-      ? (params.mealType as MealType)
-      : defaultMealForNow()
+    isValidMealType(params.mealType) ? params.mealType : defaultMealForNow()
   );
+
+  // The tab stays mounted, so update the selection when the diary sends a new
+  // meal type (for example Dinner -> Add).
+  useEffect(() => {
+    if (isValidMealType(params.mealType)) setMealType(params.mealType);
+  }, [params.mealType]);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
