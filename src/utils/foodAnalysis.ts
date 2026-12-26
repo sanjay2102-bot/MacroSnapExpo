@@ -129,10 +129,10 @@ export function resolveBackendApiEndpoint(): string {
 
 const BACKEND_API_ENDPOINT = resolveBackendApiEndpoint();
 
-// Timeout for AI analysis (ms). The server retries across vision models and
-// each provider call can legitimately take 25-60s under load, so the client
-// allows up to 5 minutes before giving up (server budget is 4 min).
-const AI_TIMEOUT = 300000;
+// Timeout for AI analysis (ms). The server has a hard 40s budget across all
+// vision models; the client stops a little later so the server's friendly
+// error arrives first and the user is never stuck on a loading screen.
+const AI_TIMEOUT = 55000;
 const ANALYSIS_FAILED_MESSAGE = "Couldn't analyze this image. Please try again.";
 
 // ---------------------------------------------------------------------------
@@ -194,6 +194,8 @@ export interface AnalyzeFoodOptions {
   measuredGrams?: number;
   referenceObject?: { type: string; width_cm?: number; bbox?: number[] };
   arMeasurement?: { length_cm?: number; width_cm?: number; height_cm?: number; volume_ml?: number };
+  /** Abort this request when the user cancels or leaves the screen. */
+  signal?: AbortSignal;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,9 +298,20 @@ async function callBackendVisionAI(
   if (options.arMeasurement) requestBody.ar_measurement = options.arMeasurement;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, AI_TIMEOUT);
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   let response: Response;
+  let rawText: string;
   try {
     response = await fetch(`${BACKEND_API_ENDPOINT}/api/analyze-food`, {
       method: 'POST',
@@ -308,17 +321,22 @@ async function callBackendVisionAI(
       body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
+    rawText = await response.text();
   } catch (err: unknown) {
-    clearTimeout(timer);
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Analysis timed out. The image may be too complex or the server is under heavy load. Please try again.');
+    const isAbort =
+      err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message || ''));
+    if (isAbort) {
+      if (externalSignal?.aborted && !timedOut) throw new Error('Analysis canceled.');
+      if (timedOut) {
+        throw new Error('Analysis timed out. Check your connection and try again.');
+      }
     }
-    // Network or other error - preserve the original message for debugging
-    throw err;
+    throw new Error('Could not reach the analysis server. Check your connection and try again.');
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
-  clearTimeout(timer);
 
-  const rawText = await response.text();
   if (!response.ok) {
     console.error('Analysis server error:', response.status, rawText.slice(0, 200));
     let message = ANALYSIS_FAILED_MESSAGE;
@@ -327,6 +345,13 @@ async function callBackendVisionAI(
       if (typeof parsedError?.error === 'string' && parsedError.error) message = parsedError.error;
     } catch {
       /* non-JSON error body */
+    }
+    if (response.status === 429 && message === ANALYSIS_FAILED_MESSAGE) {
+      message = 'Too many scans right now. Please wait a moment and try again.';
+    } else if (response.status === 401 || response.status === 403) {
+      message = 'Analysis service authentication failed. Check the server configuration.';
+    } else if (response.status >= 500 && message === ANALYSIS_FAILED_MESSAGE) {
+      message = 'The analysis service is busy. Please try again in a moment.';
     }
     throw new Error(message);
   }

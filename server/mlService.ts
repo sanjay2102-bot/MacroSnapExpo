@@ -28,7 +28,7 @@ export function isMlServiceConfigured(): boolean {
   return getMlServiceConfig() !== null;
 }
 
-async function mlFetch(path: string, body: unknown, timeoutMs = 240000): Promise<{ ok: boolean; status: number; json: any }> {
+async function mlFetch(path: string, body: unknown, timeoutMs = 45000): Promise<{ ok: boolean; status: number; json: any }> {
   const cfg = getMlServiceConfig();
   if (!cfg) return { ok: false, status: 0, json: null };
   const controller = new AbortController();

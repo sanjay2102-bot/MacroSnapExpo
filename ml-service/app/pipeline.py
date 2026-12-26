@@ -17,8 +17,9 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
-from .depth import DepthEstimator, box_depth_stats
+from .depth import DepthEstimator, DepthResult, box_depth_stats
 from .nutrition import NutritionDatabase, calculate_nutrition
 from .portion import PortionContext, PortionEstimator
 from .vision_provider import GeminiVisionProvider
@@ -60,8 +61,20 @@ class AnalysisPipeline:
             warnings.extend(img.warnings)
 
         # Stage 2 + 4: detection and identification (all views to the model).
+        # Depth is only used by the trained portion regressor for single-item
+        # Quick scans, so start it alongside the vision call (wall-clock is
+        # max(vision, depth), not the sum) and never wait long for it.
+        use_depth = scan_mode == "quick" and self.depth.available
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="depth") if use_depth else None
+        depth_started = time.perf_counter()
+        depth_future = pool.submit(self.depth.estimate, validated_images[0].image) if pool else None
         t0 = time.perf_counter()
-        provider_payload, vision_meta = self.vision.identify(jpeg_images, scan_mode)
+        try:
+            provider_payload, vision_meta = self.vision.identify(jpeg_images, scan_mode)
+        except Exception:
+            if pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
         timings["vision_identify_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         stages["identify"] = "ok"
         stages["detect"] = "ok"
@@ -75,6 +88,9 @@ class AnalysisPipeline:
         model_versions["vision_model"] = vision_meta["model"]
 
         if not provider_payload.get("food_detected") or not provider_payload.get("items"):
+            if pool:
+                pool.shutdown(wait=False, cancel_futures=True)
+            timings["depth_ms"] = 0.0
             stages["segment"] = "skipped"
             stages["portion"] = "skipped"
             stages["nutrition"] = "skipped"
@@ -98,14 +114,40 @@ class AnalysisPipeline:
                 "pipeline": {"stages": stages, "model_versions": model_versions, "timings_ms": timings},
             }
 
-        # Stage 3 + 5-7: depth on the first view, then per-item segmentation and
-        # portion estimation.
-        t0 = time.perf_counter()
-        depth_result = self.depth.estimate(validated_images[0].image)
-        timings["depth_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        # Stage 3 + 5-7: collect the depth result if it finished within the
+        # short wait budget. A slow depth pass must never hold up the result.
+        # When skipped, portion estimation uses the honest visual/standard
+        # serving estimate and reports the wider weight range.
+        depth_result = DepthResult(
+            available=False,
+            width=validated_images[0].image.width,
+            height=validated_images[0].image.height,
+            map=None,
+            latency_ms=0.0,
+            model_version="skipped" if not use_depth else self.depth.model_version,
+            reason=None if not use_depth else "Depth pass exceeded the wait budget.",
+        )
+        if pool and depth_future is not None:
+            try:
+                # Short wait only: if depth finished alongside vision, use it;
+                # otherwise return without it rather than delaying the user.
+                depth_result = depth_future.result(timeout=1.0)
+            except Exception:
+                depth_result = DepthResult(
+                    available=False,
+                    width=validated_images[0].image.width,
+                    height=validated_images[0].image.height,
+                    map=None,
+                    latency_ms=0.0,
+                    model_version=self.depth.model_version,
+                    reason="Depth pass exceeded the wait budget.",
+                )
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+        timings["depth_ms"] = depth_result.latency_ms
         stages["segment"] = "ok" if depth_result.available else "unavailable"
         model_versions["depth_model"] = depth_result.model_version
-        if not depth_result.available and depth_result.reason:
+        if not depth_result.available and depth_result.reason and use_depth:
             warnings.append("Relative depth is unavailable; portion uses visual and standard-serving estimates.")
 
         # Reference object may come from the app (user picked one) or from the
@@ -121,23 +163,11 @@ class AnalysisPipeline:
             image_count=len(jpeg_images),
         )
 
-        # If Precision mode sent multiple views, ask the provider per view too
-        # so we get a true multi-angle consensus (extra latency only in
-        # Precision mode). If any single-view call fails, keep the combined one.
-        if scan_mode == "precision" and len(jpeg_images) >= 2:
-            per_view: list[float] = []
-            primary_item = provider_payload["items"][0]["name"]
-            try:
-                for jpeg in jpeg_images[:3]:
-                    view_payload, _ = self.vision.identify([jpeg], "quick")
-                    for it in view_payload.get("items", []):
-                        if it["name"].lower() == primary_item.lower():
-                            per_view.append(float(it["estimated_grams"]))
-                            break
-            except Exception:
-                per_view = []
-            if len(per_view) >= 2:
-                ctx.views = per_view
+        # Precision mode sends all views in the single vision request above,
+        # so the model already sees every angle. We intentionally do NOT make
+        # extra per-view calls (that multiplied latency by 3-4x for little
+        # gain); `ctx.views` stays empty and the portion estimator uses the
+        # honest multi-angle branch based on image_count.
 
         item_count = len(provider_payload["items"])
 

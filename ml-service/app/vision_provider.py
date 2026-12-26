@@ -154,40 +154,91 @@ def validate_provider_payload(payload: dict) -> dict:
     return payload
 
 
+class ProviderCallError(RuntimeError):
+    """A single model/attempt failure with retry/failover classification."""
+
+    def __init__(self, message: str, *, retryable: bool = False, auth: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+        self.auth = auth
+
+
 class GeminiVisionProvider:
-    def __init__(self, api_key: str, models: tuple[str, ...], timeout_seconds: float = 60.0):
+    def __init__(
+        self,
+        api_key: str,
+        models: tuple[str, ...],
+        timeout_seconds: float = 20.0,
+        total_budget_seconds: float = 35.0,
+    ):
         self.api_key = api_key
         self.models = models
         self.timeout_seconds = timeout_seconds
+        self.total_budget_seconds = total_budget_seconds
 
     def identify(self, images_jpeg: list[bytes], scan_mode: str) -> tuple[dict, dict]:
-        """Returns (validated_payload, meta). Raises VisionProviderError."""
+        """Returns (validated_payload, meta). Raises VisionProviderError.
+
+        Retry policy: one retry only for transient errors (429/5xx/network or
+        malformed output). Timeouts, 404/400 (unknown model) and auth failures
+        fail over to the next model immediately. The whole call is bounded by
+        total_budget_seconds so the user never waits on an endless chain.
+        """
         if not self.api_key:
             raise VisionProviderError("AI_API_KEY is not configured on the ML service.")
         errors: list[str] = []
         start = time.perf_counter()
+        deadline = start + self.total_budget_seconds
         for model in self.models:
             for attempt in (1, 2):
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0.5:
+                    errors.append(f"{model}: time budget exhausted")
+                    break
                 try:
-                    payload = self._call(model, images_jpeg, scan_mode, FALLBACK_PROMPT if attempt == 2 else PROMPT)
-                    validated = validate_provider_payload(payload)
-                    return validated, {
-                        "provider": "gemini",
-                        "model": model,
-                        "attempts": attempt,
-                        "latency_ms": round((time.perf_counter() - start) * 1000, 1),
-                    }
-                except Exception as exc:
-                    msg = str(exc)
-                    errors.append(f"{model}#{attempt}: {msg}")
-                    log.warning("vision %s attempt %s failed: %s", model, attempt, msg)
-                    if "authentication" in msg:
-                        raise VisionProviderError("Vision provider authentication failed.") from exc
-                    if "timed out" in msg:
+                    payload = self._call(
+                        model,
+                        images_jpeg,
+                        scan_mode,
+                        FALLBACK_PROMPT if attempt == 2 else PROMPT,
+                        timeout=min(self.timeout_seconds, remaining),
+                    )
+                except ProviderCallError as exc:
+                    errors.append(f"{model}#{attempt}: {exc}")
+                    log.warning("vision %s attempt %s failed: %s", model, attempt, exc)
+                    if exc.auth:
+                        raise VisionProviderError(
+                            "Vision provider authentication failed. Check AI_API_KEY on the server."
+                        ) from exc
+                    if not exc.retryable or attempt >= 2:
                         break
-        raise VisionProviderError("Vision provider unavailable: " + " | ".join(errors[-3:]))
+                    time.sleep(0.3 * attempt)
+                    continue
+                try:
+                    validated = validate_provider_payload(payload)
+                except ValueError as exc:
+                    errors.append(f"{model}#{attempt}: invalid response: {exc}")
+                    log.warning("vision %s attempt %s invalid response: %s", model, attempt, exc)
+                    if attempt < 2:
+                        continue
+                    break
+                return validated, {
+                    "provider": "gemini",
+                    "model": model,
+                    "attempts": attempt,
+                    "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+                }
+        detail = " | ".join(errors[-3:]) if errors else "no models configured"
+        raise VisionProviderError("Vision provider unavailable: " + detail)
 
-    def _call(self, model: str, images_jpeg: list[bytes], scan_mode: str, prompt: str) -> dict:
+    def _call(
+        self,
+        model: str,
+        images_jpeg: list[bytes],
+        scan_mode: str,
+        prompt: str,
+        timeout: float | None = None,
+    ) -> dict:
         parts: list[dict] = [{"text": prompt + f"\nScan mode: {scan_mode}. Number of views: {len(images_jpeg)}."}]
         for jpeg in images_jpeg:
             parts.append(
@@ -200,28 +251,42 @@ class GeminiVisionProvider:
             )
         body = {
             "contents": [{"parts": parts}],
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048, "responseMimeType": "application/json"},
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
         }
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        call_timeout = timeout if timeout is not None else self.timeout_seconds
         try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
+            with httpx.Client(timeout=call_timeout) as client:
                 res = client.post(url, headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key}, json=body)
         except httpx.TimeoutException as exc:
-            raise TimeoutError("Vision request timed out") from exc
+            raise ProviderCallError("Vision request timed out", retryable=False) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderCallError(f"Vision network error: {type(exc).__name__}", retryable=True) from exc
         if res.status_code in (401, 403):
-            raise RuntimeError("Vision provider authentication failed")
-        if res.status_code == 429 or res.status_code >= 500:
-            raise RuntimeError(f"Vision provider HTTP {res.status_code}")
+            raise ProviderCallError("Vision provider authentication failed", auth=True)
+        if res.status_code == 429:
+            raise ProviderCallError("Vision provider rate limited (HTTP 429)", retryable=True)
+        if res.status_code in (400, 404):
+            # Unknown/unavailable model or invalid request: fail over now.
+            snippet = res.text[:160].replace("\n", " ")
+            raise ProviderCallError(f"model unavailable (HTTP {res.status_code}): {snippet}", retryable=False)
+        if res.status_code >= 500:
+            raise ProviderCallError(f"Vision provider HTTP {res.status_code}", retryable=True)
         if res.status_code >= 400:
-            raise RuntimeError(f"Vision provider HTTP {res.status_code}: {res.text[:200]}")
-        data = res.json()
+            raise ProviderCallError(
+                f"Vision provider HTTP {res.status_code}: {res.text[:160]}", retryable=False
+            )
+        try:
+            data = res.json()
+        except ValueError as exc:
+            raise ProviderCallError("Vision provider returned unreadable JSON", retryable=True) from exc
         text = "".join(
             p.get("text", "")
             for p in (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
         ).strip()
         if not text:
-            raise RuntimeError("Vision provider returned no text")
+            raise ProviderCallError("Vision provider returned no text", retryable=True)
         try:
             return _extract_json(text)
         except (ValueError, json.JSONDecodeError) as exc:
-            raise RuntimeError("Vision provider returned unreadable JSON") from exc
+            raise ProviderCallError("Vision provider returned unreadable JSON", retryable=True) from exc

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .cache import TTLCache
 from .config import settings as default_settings
@@ -64,7 +65,7 @@ def create_app(settings=default_settings) -> FastAPI:
 
     data_dir = Path(settings.data_dir)
     db = NutritionDatabase(data_dir / "nutrition_db.json")
-    depth = DepthEstimator(Path(settings.depth_model_path))
+    depth = DepthEstimator(Path(settings.depth_model_path), input_size=settings.depth_input_size)
     portion_model = TrainedPortionRegressor(Path(settings.portion_model_path))
     registry = load_registry(Path(settings.models_dir))
     feedback = FeedbackStore(data_dir)
@@ -76,6 +77,7 @@ def create_app(settings=default_settings) -> FastAPI:
         api_key=vision_key,
         models=settings.vision_models,
         timeout_seconds=settings.vision_timeout_seconds,
+        total_budget_seconds=settings.vision_total_budget_seconds,
     )
     model_versions = {
         "nutrition_db": db.version,
@@ -192,10 +194,14 @@ def create_app(settings=default_settings) -> FastAPI:
             result.setdefault("pipeline", {}).setdefault("timings_ms", {})["total_ms"] = round(
                 (time.perf_counter() - t_start) * 1000, 1
             )
+            log.info("analyze cache-hit mode=%s total_ms=%s", scan_mode, result["pipeline"]["timings_ms"]["total_ms"])
             return result
 
         try:
-            result = pipeline.run(
+            # Run the blocking pipeline off the event loop so the server can
+            # accept other requests and cancellations while inference runs.
+            result = await run_in_threadpool(
+                pipeline.run,
                 validated_images=validated,
                 jpeg_images=jpegs,
                 scan_mode=scan_mode,
@@ -203,11 +209,12 @@ def create_app(settings=default_settings) -> FastAPI:
                 reference_object=reference_object,
                 ar_measurement=ar_measurement,
             )
-        except VisionProviderError:
+        except VisionProviderError as exc:
+            log.warning("analyze vision-failed mode=%s ms=%s: %s", scan_mode, round((time.perf_counter() - t_start) * 1000, 1), exc)
             raise
         except Exception as exc:  # pragma: no cover - safety net
             log.exception("analysis failed")
-            raise HTTPException(status_code=500, detail="Analysis failed. Please try again.")
+            raise HTTPException(status_code=500, detail="Analysis failed. Please try again.") from exc
 
         result["cached"] = False
         result["image_meta"] = [
@@ -227,6 +234,16 @@ def create_app(settings=default_settings) -> FastAPI:
         )
         if result.get("food_detected"):
             cache.set(cache_key, result)
+        log.info(
+            "analyze ok mode=%s food=%s items=%s total_ms=%s vision_ms=%s depth_ms=%s model=%s",
+            scan_mode,
+            result.get("food_detected"),
+            len(result.get("items") or []),
+            result.get("pipeline", {}).get("timings_ms", {}).get("total_ms"),
+            result.get("pipeline", {}).get("timings_ms", {}).get("vision_identify_ms"),
+            result.get("pipeline", {}).get("timings_ms", {}).get("depth_ms"),
+            result.get("pipeline", {}).get("model_versions", {}).get("vision_model"),
+        )
         return result
 
     @app.post("/v1/feedback")

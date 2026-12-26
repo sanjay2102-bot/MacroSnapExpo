@@ -25,7 +25,7 @@ log = logging.getLogger("ml-service.depth")
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-INPUT_SIZE = 518
+INPUT_SIZE = 392
 
 
 @dataclass
@@ -41,8 +41,9 @@ class DepthResult:
 
 
 class DepthEstimator:
-    def __init__(self, model_path: Path):
+    def __init__(self, model_path: Path, input_size: int = INPUT_SIZE):
         self.model_path = model_path
+        self.input_size = max(256, int(input_size))
         self._session = None
         self._input_name = "pixel_values"
         self.model_version = "unavailable"
@@ -80,7 +81,7 @@ class DepthEstimator:
                 reason="Depth Anything V2 model file is not installed. Run tools/download_models.py.",
             )
         try:
-            resized = image.convert("RGB").resize((INPUT_SIZE, INPUT_SIZE), Image.Resampling.BILINEAR)
+            resized = image.convert("RGB").resize((self.input_size, self.input_size), Image.Resampling.BILINEAR)
             arr = np.asarray(resized, dtype=np.float32) / 255.0
             arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
             tensor = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)

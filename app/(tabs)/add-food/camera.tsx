@@ -19,6 +19,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { CameraView as Camera, useCameraPermissions } from 'expo-camera';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAppContext, foodAnalysisService } from '@/context/AppContext';
 import { useThemedStyles, useThemeTokens as useTheme } from '@/theme';
@@ -47,6 +48,34 @@ type CameraFacing = 'front' | 'back';
 type FlashMode = 'off' | 'on' | 'auto';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
+
+// Upload size limits. The vision model consumes at most 1024 px tiles, so
+// sending a full 12 MP photo only wastes upload time and memory.
+const MAX_UPLOAD_SIDE = 1024;
+const UPLOAD_JPEG_QUALITY = 0.78;
+
+const ANALYSIS_STAGE_LABELS = ['Processing image…', 'Identifying food…', 'Calculating nutrition…'];
+
+/**
+ * Resizes a photo so its longest side is at most 1024 px and encodes it as a
+ * compressed JPEG base64 string. A multi-megabyte phone photo becomes ~120 KB.
+ */
+async function prepareImageForUpload(
+  uri: string
+): Promise<{ uri: string; base64: string; width: number; height: number }> {
+  const context = ImageManipulator.ImageManipulator.manipulate(uri, {
+    maxWidth: MAX_UPLOAD_SIDE,
+    maxHeight: MAX_UPLOAD_SIDE,
+  });
+  const rendered = await context.renderAsync();
+  const saved = await rendered.saveAsync({
+    base64: true,
+    compress: UPLOAD_JPEG_QUALITY,
+    format: ImageManipulator.SaveFormat.JPEG,
+  });
+  if (!saved?.base64) throw new Error('Image encoding returned no data.');
+  return { uri: saved.uri, base64: saved.base64, width: saved.width, height: saved.height };
+}
 
 // Meal-type selection options for the analysis result screen.
 const MEAL_TYPE_OPTIONS: { label: string; value: MealType }[] = [
@@ -146,7 +175,7 @@ export default function CameraFlowScreen() {
   const pickingRef = useRef(false);
   const [facing, setFacing] = useState<CameraFacing>('back');
   const [flashMode, setFlashMode] = useState<FlashMode>('off');
-
+  const [cameraReady, setCameraReady] = useState(false);
   const [hasPicture, setHasPicture] = useState(false);
   const [pictureUri, setPictureUri] = useState<string | null>(null);
   const [pictureBase64, setPictureBase64] = useState<string | null>(null);
@@ -168,6 +197,8 @@ export default function CameraFlowScreen() {
   // Incremented to cancel or invalidate an in-flight analysis so a stale
   // result can never appear on a new photo or after the user cancels.
   const analysisRunRef = useRef(0);
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  const [analysisStage, setAnalysisStage] = useState(0);
   const [mealNote, setMealNote] = useState('');
   const [analysisResult, setAnalysisResult] = useState<FoodAnalysisResult | null>(null);
   const [editableFoods, setEditableFoods] = useState<EditableFoodItem[]>([]);
@@ -191,31 +222,35 @@ export default function CameraFlowScreen() {
   const theme = useTheme();
 
   const takePicture = async () => {
-    if (!cameraRef.current || capturingRef.current) return;
+    if (!cameraRef.current || capturingRef.current || !cameraReady) {
+      if (!cameraReady) setError('Camera is still starting. Please wait a moment.');
+      return;
+    }
     capturingRef.current = true;
     try {
-      // base64 is REQUIRED — the analysis pipeline uploads the exact captured
-      // image bytes to the backend. Without it we refuse to analyze rather
-      // than send something that isn't the photo.
-      const photo = await cameraRef.current.takePictureAsync({ base64: true, quality: 0.7 });
+      // Capture without base64 first (faster on device), then resize and
+      // compress to a small JPEG data URL for upload.
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.7 });
       const uri = photo?.uri ?? null;
-      const base64 = photo?.base64 ?? null;
-      if (!uri || !base64) {
+      if (!uri) {
         setError("Couldn't capture the photo properly. Please try again.");
         return;
       }
+      const prepared = await prepareImageForUpload(uri);
       if (addingAngle) {
         // Precision scan: append another view of the same meal.
-        setExtraPhotos((prev) => (prev.length >= 2 ? prev : [...prev, { uri, base64 }]));
+        setExtraPhotos((prev) => (prev.length >= 2 ? prev : [...prev, { uri: prepared.uri, base64: prepared.base64 }]));
         setAddingAngle(false);
         setError(null);
         return;
       }
-      setPictureUri(uri);
-      setPictureBase64(base64);
+      setPictureUri(prepared.uri);
+      setPictureBase64(prepared.base64);
       setHasPicture(true);
       // Clear every trace of a previous analysis so stale results can't leak
       // into a new photo's result.
+      setMeasuredInput('');
+      setPortionConsent(false);
       setAnalysisResult(null);
       setEditableFoods([]);
       setExtraPhotos([]);
@@ -237,27 +272,24 @@ export default function CameraFlowScreen() {
       const res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         quality: 0.7,
-        base64: true,
       });
       if (res.canceled || !res.assets?.length) {
         if (params.pick === 'gallery') router.back();
         return;
       }
       const asset = res.assets[0];
-      const base64 = asset.base64 ?? null;
-      if (!base64) {
-        setError("Couldn't read that photo's data. Please pick a different photo or retake it.");
-        return;
-      }
+      const prepared = await prepareImageForUpload(asset.uri);
       if (addingAngle) {
-        setExtraPhotos((prev) => (prev.length >= 2 ? prev : [...prev, { uri: asset.uri, base64 }]));
+        setExtraPhotos((prev) => (prev.length >= 2 ? prev : [...prev, { uri: prepared.uri, base64: prepared.base64 }]));
         setAddingAngle(false);
         setError(null);
         return;
       }
-      setPictureUri(asset.uri);
-      setPictureBase64(base64);
+      setPictureUri(prepared.uri);
+      setPictureBase64(prepared.base64);
       setHasPicture(true);
+      setMeasuredInput('');
+      setPortionConsent(false);
       setAnalysisResult(null);
       setEditableFoods([]);
       setExtraPhotos([]);
@@ -279,11 +311,18 @@ export default function CameraFlowScreen() {
       autoPickedRef.current = true;
       void pickFromLibrary();
     }
+    return () => {
+      // Reset so the auto-open works again on a future visit.
+      autoPickedRef.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.pick]);
 
   const retakePicture = () => {
     analysisRunRef.current += 1;
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setCameraReady(false);
     analyzingRef.current = false;
     setIsAnalyzing(false);
     setPictureUri(null);
@@ -291,6 +330,8 @@ export default function CameraFlowScreen() {
     setHasPicture(false);
     setExtraPhotos([]);
     setAddingAngle(false);
+    setMeasuredInput('');
+    setPortionConsent(false);
     setAnalysisResult(null);
     setEditableFoods([]);
     setPortionModalIndex(null);
@@ -303,13 +344,36 @@ export default function CameraFlowScreen() {
 
   const cancelAnalysis = () => {
     analysisRunRef.current += 1;
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
     analyzingRef.current = false;
     setIsAnalyzing(false);
     setError('Analysis canceled. Try again, or use Manual Entry.');
   };
 
   // Ignore any analysis result that finishes after leaving the screen.
-  useEffect(() => () => { analysisRunRef.current += 1; }, []);
+  useEffect(
+    () => () => {
+      analysisRunRef.current += 1;
+      analysisAbortRef.current?.abort();
+    },
+    []
+  );
+
+  // Progressive status while analysis is in flight.
+  useEffect(() => {
+    if (!isAnalyzing) {
+      setAnalysisStage(0);
+      return;
+    }
+    setAnalysisStage(0);
+    const t1 = setTimeout(() => setAnalysisStage(1), 1200);
+    const t2 = setTimeout(() => setAnalysisStage(2), 7000);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [isAnalyzing]);
 
   const analyzeFood = async () => {
     if (analyzingRef.current) return;
@@ -324,6 +388,9 @@ export default function CameraFlowScreen() {
         return;
       }
     }
+    analysisAbortRef.current?.abort();
+    const controller = new AbortController();
+    analysisAbortRef.current = controller;
     const runId = ++analysisRunRef.current;
     analyzingRef.current = true;
     setIsAnalyzing(true);
@@ -334,6 +401,7 @@ export default function CameraFlowScreen() {
         scanMode,
         extraImages: scanMode === 'precision' ? extraPhotos.map((p) => p.base64) : undefined,
         measuredGrams: measured,
+        signal: controller.signal,
       });
       if (runId !== analysisRunRef.current) return; // canceled or replaced
       setAnalysisResult(result);
@@ -347,6 +415,7 @@ export default function CameraFlowScreen() {
       console.error('Analysis failed', err);
       setError(err instanceof Error ? err.message : "Couldn't analyze this image. Please try again.");
     } finally {
+      if (analysisAbortRef.current === controller) analysisAbortRef.current = null;
       if (runId === analysisRunRef.current) {
         analyzingRef.current = false;
         setIsAnalyzing(false);
@@ -668,6 +737,7 @@ export default function CameraFlowScreen() {
           style={StyleSheet.absoluteFill}
           facing={facing}
           flash={flashMode}
+          onCameraReady={() => setCameraReady(true)}
         />
         <View style={styles.overlay}>
           <TouchableOpacity
@@ -696,6 +766,11 @@ export default function CameraFlowScreen() {
           )}
 
           <View style={[styles.controlBar, { bottom: insets.bottom + 24 }]}>
+            {!cameraReady && (
+              <View style={{ position: 'absolute', top: -36, alignSelf: 'center', backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 }}>
+                <Text style={{ color: '#fff', fontSize: 12 }}>Camera starting…</Text>
+              </View>
+            )}
             <TouchableOpacity onPress={pickFromLibrary} style={styles.sideButton} accessibilityLabel="Photo library">
               <MaterialCommunityIcons name="image" size={26} color="#fff" />
             </TouchableOpacity>
@@ -709,7 +784,7 @@ export default function CameraFlowScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))}
+              onPress={() => { setCameraReady(false); setFacing((f) => (f === 'back' ? 'front' : 'back')); }}
               style={styles.sideButton}
               accessibilityLabel="Flip camera"
             >
@@ -732,11 +807,25 @@ export default function CameraFlowScreen() {
         )}
         <View style={[styles.analyzingOverlay, { backgroundColor: 'rgba(0,0,0,0.55)' }]}>
           <ActivityIndicator size="large" color={theme.colors.primary} />
-          <Text style={[styles.analyzingText, { color: theme.colors.textPrimary }]}>
+          <Text style={[styles.analyzingText, { color: '#fff' }]}>
             Analyzing your food…
           </Text>
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 13, marginTop: 6, textAlign: 'center', paddingHorizontal: 32 }}>
-            This usually takes 20–60 seconds. You can cancel at any time.
+          <View style={{ marginTop: 12, gap: 6 }}>
+            {ANALYSIS_STAGE_LABELS.map((label, i) => (
+              <Text
+                key={label}
+                style={{
+                  color: i <= analysisStage ? '#fff' : 'rgba(255,255,255,0.5)',
+                  fontSize: 14,
+                  fontWeight: i === analysisStage ? '700' : '500',
+                }}
+              >
+                {i < analysisStage ? '✓ ' : i === analysisStage ? '• ' : '○ '}{label}
+              </Text>
+            ))}
+          </View>
+          <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 13, marginTop: 10, textAlign: 'center', paddingHorizontal: 32 }}>
+            Usually takes 5–12 seconds. You can cancel at any time.
           </Text>
         </View>
         <TouchableOpacity
@@ -909,10 +998,11 @@ export default function CameraFlowScreen() {
   // ---------------------------------------------------------------------------
   const activePortionFood = portionModalIndex !== null ? editableFoods[portionModalIndex] : undefined;
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }} edges={['top', 'bottom', 'left', 'right']}>
+     <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }} edges={['top', 'left', 'right']}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={-insets.bottom}>
       <ScrollView
         style={{ flex: 1, backgroundColor: theme.colors.background }}
-        contentContainerStyle={{ paddingBottom: 24 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
@@ -1198,6 +1288,7 @@ export default function CameraFlowScreen() {
           </View>
         </View>
       </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Portion editor */}
       <Modal

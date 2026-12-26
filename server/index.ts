@@ -20,6 +20,7 @@
  */
 
 import express from 'express';
+import crypto from 'crypto';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -172,9 +173,11 @@ interface VisionAIResponse {
 // Order: flash first (most free-tier capacity under load), then pro.
 // NOTE: Model names must match what your API key/project has access to.
 // Configure via VISION_MODELS env var or edit this default.
+// Primary: gemini-3.5-flash-lite (measured 3-5 s, highest accuracy on test
+// photos). Fallback: gemini-3.6-flash (accurate, ~13 s). Both are multimodal.
 const VISION_MODELS: string[] = (
   process.env.VISION_MODELS ||
-  'gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.5-flash'
+  'gemini-3.5-flash-lite,gemini-3.6-flash'
 )
   .split(',')
   .map((m: string) => m.trim())
@@ -183,10 +186,10 @@ const VISION_MODELS: string[] = (
 const VISION_CONFIG = {
   provider: process.env.VISION_PROVIDER || 'gemini',
   models: VISION_MODELS,
-  timeout: 70000, // 70s per attempt — observed provider latency under load is 25-65s
+  timeout: 20000, // 20s per attempt — measured latency is 3-5s primary, ~13s fallback
   maxImageSize: 5 * 1024 * 1024, // 5MB max
-  maxAttemptsPerModel: 2, // retry transient 503s only; timeouts fail over immediately
-  totalBudgetMs: 210000, // 3 models x 70s worst case — leaves client headroom
+  maxAttemptsPerModel: 2, // retry transient 429/5xx/unreadable only; timeouts and bad models fail over immediately
+  totalBudgetMs: 40000, // hard ceiling across all models/retries so a scan always returns
 };
 
 const AI_API_KEY = process.env.AI_API_KEY;
@@ -270,7 +273,8 @@ DECISION RULES (follow them strictly):
  */
 async function callSingleVisionModel(
   model: string,
-  base64Data: string
+  base64Data: string,
+  timeoutMs: number = VISION_CONFIG.timeout
 ): Promise<VisionAIResponse> {
   const prompt = buildFoodPrompt();
 
@@ -297,7 +301,7 @@ async function callSingleVisionModel(
   };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), VISION_CONFIG.timeout);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const url =
@@ -327,6 +331,13 @@ async function callSingleVisionModel(
       );
       if (res.status === 401 || res.status === 403) {
         throw new Error('Vision AI authentication failed. Check AI_API_KEY on the server.');
+      }
+      if (res.status === 429) {
+        throw new Error('Vision AI is busy right now. Please try again in a moment.');
+      }
+      if (res.status === 400 || res.status === 404) {
+        // Unknown/unavailable model: fail over to the next model immediately.
+        throw new Error('Vision AI model unavailable.');
       }
       throw new Error('Vision AI service unavailable. Please try again.');
     }
@@ -410,9 +421,14 @@ async function callVisionAI(imageDataUrl: string): Promise<VisionAIResponse> {
   for (const model of VISION_CONFIG.models) {
     if (Date.now() > deadline) break; // global analysis budget exhausted
     for (let attempt = 1; attempt <= VISION_CONFIG.maxAttemptsPerModel; attempt++) {
-      if (Date.now() > deadline) break;
+      const remaining = deadline - Date.now();
+      if (remaining < 1500) break;
       try {
-        const result = await callSingleVisionModel(model, base64Data);
+        const result = await callSingleVisionModel(
+          model,
+          base64Data,
+          Math.min(VISION_CONFIG.timeout, remaining)
+        );
         if (model !== VISION_CONFIG.models[0]) {
           console.log(`[vision] succeeded via failover model ${model}`);
         }
@@ -423,17 +439,28 @@ async function callVisionAI(imageDataUrl: string): Promise<VisionAIResponse> {
         if (msg.includes('authentication failed')) throw err;
         errors.push(`${model}#${attempt}: ${msg}`);
         console.error(`[vision] ${model} attempt ${attempt} failed: ${msg}`);
-        // A timeout means the model is hanging. Retrying it would burn the
-        // whole budget, so move straight to the next vision model.
-        if (msg.includes('timed out')) break;
+        // Timeouts, unavailable models, unreadable output and empty results
+        // are not worth retrying on the same model: fail over now.
+        if (
+          msg.includes('timed out') ||
+          msg.includes('model unavailable') ||
+          msg.includes('unreadable response') ||
+          msg.includes('no result')
+        ) {
+          break;
+        }
         if (attempt < VISION_CONFIG.maxAttemptsPerModel) {
-          await new Promise((r) => setTimeout(r, 800 * attempt)); // small backoff
+          await new Promise((r) => setTimeout(r, 400 * attempt)); // small backoff
         }
       }
     }
   }
 
   console.error('[vision] all vision models failed:', errors.join(' | '));
+  // Surface the most useful message for the user.
+  if (errors.some((e) => e.includes('busy'))) {
+    throw new Error('Vision AI is busy right now. Please try again in a moment.');
+  }
   throw new Error('Vision AI service unavailable. Please try again.');
 }
 
@@ -676,7 +703,49 @@ if (!fs.existsSync(envExamplePath)) {
  * validates the response, looks up nutrition from FOOD_DATABASE,
  * and returns a complete result to the Expo app.
  */
+// Small server-side cache for duplicate scans (same images + options).
+// Complements the ML-service cache so repeated scans are instant even when
+// the built-in fallback pipeline is used.
+const ANALYSIS_CACHE_TTL_MS = 60 * 60 * 1000;
+const ANALYSIS_CACHE_MAX = 64;
+const analysisCache = new Map<string, { expires: number; body: Record<string, unknown> }>();
+
+function analysisCacheKey(
+  body: Record<string, unknown>,
+  images: string[],
+  scanMode: string,
+  measuredGrams: number | undefined
+): string {
+  const h = crypto.createHash('sha256');
+  h.update(`mode=${scanMode}|grams=${measuredGrams ?? ''}`);
+  h.update(`|ref=${JSON.stringify(body.reference_object ?? null)}`);
+  h.update(`|ar=${JSON.stringify(body.ar_measurement ?? null)}`);
+  for (const img of images) {
+    h.update('|');
+    h.update(crypto.createHash('sha256').update(img).digest('hex'));
+  }
+  return h.digest('hex');
+}
+
+function cacheAnalysis(key: string, payload: Record<string, unknown>): void {
+  if (payload?.success !== true) return;
+  analysisCache.set(key, { expires: Date.now() + ANALYSIS_CACHE_TTL_MS, body: payload });
+  while (analysisCache.size > ANALYSIS_CACHE_MAX) {
+    const oldest = analysisCache.keys().next().value;
+    if (oldest === undefined) break;
+    analysisCache.delete(oldest);
+  }
+}
+
 app.post('/api/analyze-food', async (req, res) => {
+  const startedAt = Date.now();
+  let logMode = 'unknown';
+  res.on('finish', () => {
+    console.log(
+      `[analyze] status=${res.statusCode} ms=${Date.now() - startedAt} scan_mode=${logMode} ` +
+        `pipeline=${(res as any)._pipelineMode || 'none'} cached=${(res as any)._cached ? 'yes' : 'no'}`
+    );
+  });
   try {
     const body = req.body ?? {};
     const singleImage = body.image;
@@ -685,6 +754,7 @@ app.post('/api/analyze-food', async (req, res) => {
     if (typeof body.scan_mode === 'string' && !['quick', 'precision', 'exact'].includes(body.scan_mode)) {
       return res.status(400).json({ success: false, error: 'scan_mode must be quick, precision or exact.' });
     }
+    logMode = scanMode;
     let measuredGrams: number | undefined;
     if (body.measured_grams !== undefined && body.measured_grams !== null && body.measured_grams !== '') {
       measuredGrams = Number(body.measured_grams);
@@ -728,6 +798,17 @@ app.post('/api/analyze-food', async (req, res) => {
     const images = imageList as string[];
     const image = images[0];
 
+    // Duplicate-scan cache: same image bytes + options returns the previous
+    // result immediately without another AI call.
+    const cacheKey = analysisCacheKey(body, images, scanMode, measuredGrams);
+    const cachedEntry = analysisCache.get(cacheKey);
+    if (cachedEntry && cachedEntry.expires > Date.now()) {
+      (res as any)._pipelineMode = cachedEntry.body.pipeline_mode || 'cache';
+      (res as any)._cached = true;
+      return res.json({ ...cachedEntry.body, cached: true });
+    }
+    if (cachedEntry) analysisCache.delete(cacheKey);
+
     // Preferred path: external Python ML service (validation, depth,
     // portion estimation with ranges, nutrition DB, feedback). If it is not
     // configured or fails, fall back to the built-in Gemini pipeline below.
@@ -741,7 +822,11 @@ app.post('/api/analyze-food', async (req, res) => {
           arMeasurement: body.ar_measurement && typeof body.ar_measurement === 'object' ? body.ar_measurement : undefined,
         });
         if (mlResult) {
-          return res.json({ ...mlResult, pipeline_mode: 'ml-service' });
+          const payload = { ...mlResult, pipeline_mode: 'ml-service' };
+          cacheAnalysis(cacheKey, payload);
+          (res as any)._pipelineMode = 'ml-service';
+          (res as any)._cached = mlResult.cached === true;
+          return res.json(payload);
         }
       } catch (mlErr) {
         console.error('[ml-service] analysis failed, using built-in pipeline:', mlErr instanceof Error ? mlErr.message : mlErr);
@@ -768,7 +853,7 @@ app.post('/api/analyze-food', async (req, res) => {
       !validated.items ||
       validated.items.length === 0
     ) {
-      return res.json({
+      const noFoodPayload = {
         success: true,
         analysis_id: `legacy-${Date.now().toString(36)}`,
         scan_mode: scanMode,
@@ -785,7 +870,10 @@ app.post('/api/analyze-food', async (req, res) => {
         total: { calories: 0, protein: 0, carbs: 0, fat: 0, fibre: 0, calorie_range: { low: 0, high: 0 } },
         warnings: [],
         pipeline_mode: 'builtin-fallback',
-      });
+      };
+      cacheAnalysis(cacheKey, noFoodPayload);
+      (res as any)._pipelineMode = 'builtin-fallback';
+      return res.json(noFoodPayload);
     }
 
     // Stage 4: Resolve each recognized item against FOOD_DATABASE with ingredient-based fallback.
@@ -921,7 +1009,7 @@ app.post('/api/analyze-food', async (req, res) => {
     }
 
     const overallConfidence = validated.confidence || 0;
-    return res.json({
+    const fallbackPayload = {
       success: true,
       analysis_id: `legacy-${Date.now().toString(36)}`,
       scan_mode: scanMode,
@@ -947,7 +1035,10 @@ app.post('/api/analyze-food', async (req, res) => {
         },
       },
       pipeline_mode: 'builtin-fallback',
-    });
+    };
+    cacheAnalysis(cacheKey, fallbackPayload);
+    (res as any)._pipelineMode = 'builtin-fallback';
+    return res.json(fallbackPayload);
   } catch (error) {
     console.error('Analysis endpoint error:', error);
     const msg = error instanceof Error ? error.message : '';

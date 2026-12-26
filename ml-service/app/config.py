@@ -26,11 +26,17 @@ class Settings:
     vision_models: tuple[str, ...] = tuple(
         m.strip()
         for m in os.environ.get(
-            "VISION_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.5-flash"
+            "VISION_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash"
         ).split(",")
         if m.strip()
     )
-    vision_timeout_seconds: float = float(os.environ.get("VISION_TIMEOUT_SECONDS", "60"))
+    # Per-call timeout. Benchmarks: 3.5-flash-lite ~3-5 s, 3.6-flash ~13 s.
+    vision_timeout_seconds: float = float(os.environ.get("VISION_TIMEOUT_SECONDS", "20"))
+    # Hard ceiling across all models/retries so a scan always returns.
+    vision_total_budget_seconds: float = float(os.environ.get("VISION_TOTAL_BUDGET_SECONDS", "35"))
+    # Depth Anything V2 input size. 392 is ~2x faster than 518 on CPU and the
+    # relative depth signal is nearly identical for portion/blending purposes.
+    depth_input_size: int = _env_int("ML_DEPTH_INPUT_SIZE", 392)
     # Limits
     max_image_bytes: int = _env_int("ML_MAX_IMAGE_BYTES", 8 * 1024 * 1024)
     max_images_per_request: int = _env_int("ML_MAX_IMAGES", 3)
